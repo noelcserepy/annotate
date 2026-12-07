@@ -52,11 +52,13 @@ enum Item {
     Target(usize),
 }
 
-/// While its key is held, every drag draws a standalone arrow or rectangle.
+/// While its key is held, every drag draws a standalone arrow or rectangle, and every click
+/// puts down a text box without a connector.
 #[derive(Clone, Copy, PartialEq)]
 enum Tool {
     Arrow,
     Rect,
+    Text,
 }
 
 impl Tool {
@@ -66,6 +68,8 @@ impl Tool {
             Some(Tool::Arrow)
         } else if key == keys.rect {
             Some(Tool::Rect)
+        } else if key == keys.text {
+            Some(Tool::Text)
         } else {
             None
         }
@@ -84,7 +88,7 @@ enum Drag {
         start: P,
         end: P,
     },
-    /// Moving a text box by its handle.
+    /// Moving a text box by its handle, held `grab` from the box's top-left.
     Box {
         index: usize,
         grab: P,
@@ -138,6 +142,10 @@ pub struct Editor {
     hot: Option<End>,
     tool: Option<Tool>,
     focus: FocusHandle,
+    /// The window has been in front. It closes when it loses focus after that.
+    was_active: bool,
+    /// A prompt is up, which takes focus without the user leaving.
+    prompting: bool,
 }
 
 /// Open `capture` in an editor, or bring its editor forward if it has one. Two editors on
@@ -173,10 +181,17 @@ pub fn open(capture: Capture, cx: &mut App) {
                 async {}
             })
             .detach();
-            // A key released in another app never reaches us, so drop the held tool.
-            cx.observe_window_activation(window, |editor: &mut Editor, window, _| {
-                if !window.is_window_active() {
-                    editor.tool = None;
+            // Clicking away closes the editor, so no window is left behind the user's other
+            // apps. The shortcut for reopening the last capture brings it back.
+            cx.observe_window_activation(window, |editor: &mut Editor, window, cx| {
+                if window.is_window_active() {
+                    editor.was_active = true;
+                    return;
+                }
+                // A key released in another app never reaches us, so drop the held tool.
+                editor.tool = None;
+                if editor.was_active && !editor.prompting {
+                    editor.close(window, cx);
                 }
             })
             .detach();
@@ -198,6 +213,8 @@ pub fn open(capture: Capture, cx: &mut App) {
                 hot: None,
                 tool: None,
                 focus,
+                was_active: false,
+                prompting: false,
             }
         })
     });
@@ -254,9 +271,9 @@ fn fit_view(bounds: R, grow_from: Option<R>, scale: f32, screen: Option<Size<Pix
 }
 
 /// Once the closing window is the last one, give focus back to the app the user came from,
-/// ready to paste.
+/// ready to paste. Not mid-capture, when the new editor needs the focus the capture took.
 fn return_focus(cx: &mut App) {
-    if cx.windows().len() <= 1 {
+    if cx.windows().len() <= 1 && !cx.global::<AppState>().capturing {
         cx.hide();
     }
 }
@@ -361,7 +378,7 @@ impl Editor {
             Item::Rect(i) => self.doc.rects.get(i).copied(),
             Item::Target(i) => match self.doc.callouts.get(i)?.target {
                 Target::Rect(r) => Some(r),
-                Target::Point(_) => None,
+                Target::Point(_) | Target::Free => None,
             },
             Item::Callout(_) | Item::Arrow(_) => None,
         }
@@ -372,7 +389,7 @@ impl Editor {
             Item::Rect(i) => self.doc.rects.get_mut(i),
             Item::Target(i) => match &mut self.doc.callouts.get_mut(i)?.target {
                 Target::Rect(r) => Some(r),
-                Target::Point(_) => None,
+                Target::Point(_) | Target::Free => None,
             },
             Item::Callout(_) | Item::Arrow(_) => None,
         }
@@ -495,6 +512,13 @@ impl Editor {
         self.start_editing(self.doc.callouts.len() - 1, None);
     }
 
+    /// A text box without a connector, with its first line starting at `at`.
+    fn create_free(&mut self, at: P) {
+        self.checkpoint();
+        self.doc.callouts.push(Callout { target: Target::Free, side: Side::Right, anchor: at, text: String::new() });
+        self.start_editing(self.doc.callouts.len() - 1, None);
+    }
+
     fn edit(&mut self, f: impl FnOnce(&mut cosmic_text::Editor<'static>, &mut cosmic_text::FontSystem)) {
         let Mode::Editing { index, text: editor } = &mut self.mode else { return };
         let mut text = render::text();
@@ -614,7 +638,13 @@ impl Editor {
             Ok(()) => self.close(window, cx),
             Err(e) => {
                 let detail = format!("{}: {e}", dir.display());
-                _ = window.prompt(PromptLevel::Critical, "Couldn't save the image", Some(&detail), &["OK"], cx);
+                let answer = window.prompt(PromptLevel::Critical, "Couldn't save the image", Some(&detail), &["OK"], cx);
+                self.prompting = true;
+                cx.spawn(async move |this, cx| {
+                    answer.await.ok();
+                    this.update(cx, |editor, _| editor.prompting = false).ok();
+                })
+                .detach();
                 self.refresh(window, cx);
             }
         }
@@ -637,6 +667,10 @@ impl Editor {
         if let Some(tool) = self.tool {
             self.commit();
             self.mode = Mode::Idle;
+            if tool == Tool::Text {
+                self.create_free(p);
+                return self.refresh(window, cx);
+            }
             self.checkpoint();
             self.drag = match tool {
                 Tool::Arrow => {
@@ -647,6 +681,7 @@ impl Editor {
                     self.doc.rects.push(R::spanning(p, p));
                     Drag::Resize { item: Item::Rect(self.doc.rects.len() - 1), fixed: p }
                 }
+                Tool::Text => unreachable!(),
             };
             return self.refresh(window, cx);
         }
@@ -690,12 +725,23 @@ impl Editor {
         self.refresh(window, cx);
     }
 
+    /// A right click (or two-finger click) finishes with the active box, so the window shrinks
+    /// back around the annotations.
+    fn deselect(&mut self, _: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.drag, Drag::None) {
+            return;
+        }
+        self.commit();
+        self.mode = Mode::Idle;
+        self.refresh(window, cx);
+    }
+
     /// Pressing box `i`'s handle starts moving it. The box being edited stays in editing.
     fn grab_box(&mut self, i: usize, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
         let p = self.to_doc(event.position);
-        let a = self.frame.anchors[i];
-        let grab = P::new(p.x - a.x, p.y - a.y);
+        let b = self.frame.boxes[i];
+        let grab = P::new(p.x - b.x, p.y - b.y);
         let index = if self.editing() == Some(i) {
             i
         } else {
@@ -744,7 +790,13 @@ impl Editor {
                 self.drag = Drag::Marquee { start, end: p };
             }
             Drag::Marquee { start, .. } => self.drag = Drag::Marquee { start, end: p },
-            Drag::Box { index, grab } => self.doc.callouts[index].anchor = P::new(p.x - grab.x, p.y - grab.y),
+            // The box turns to face its target from wherever it is dropped.
+            Drag::Box { index, grab } => {
+                let b = self.frame.boxes[index];
+                let moved = R::new(p.x - grab.x, p.y - grab.y, b.w, b.h);
+                let c = &mut self.doc.callouts[index];
+                (c.side, c.anchor) = c.facing(moved, &self.dims);
+            }
             Drag::End { end, last } => {
                 let by = p - last;
                 match end {
@@ -805,6 +857,11 @@ impl Editor {
         if !matches!(self.drag, Drag::None) {
             return;
         }
+        let keys = cx.global::<AppState>().settings.keys.clone();
+        // The text tool's key repeats while held over the box it just put down.
+        if event.is_held && self.tool.is_some() && Tool::for_key(k, &keys) == self.tool {
+            return;
+        }
 
         if m.secondary()
             && k.key == "c"
@@ -812,7 +869,6 @@ impl Editor {
         {
             return cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
-        let keys = cx.global::<AppState>().settings.keys.clone();
         // A key without modifiers types into or edits the active box rather than running a shortcut.
         let plain = !(m.control || m.alt || m.platform);
         if !(plain && self.active().is_some()) {
@@ -1012,6 +1068,7 @@ impl Render for Editor {
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::deselect))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
@@ -1036,8 +1093,9 @@ impl Render for Editor {
             .children(handles.into_iter().map(|i| {
                 let b = self.frame.boxes[i];
                 // Beside the box, on an edge its connector doesn't leave from.
-                let x = match self.doc.callouts[i].side {
-                    Side::Right => (b.right() - v.x) * k + GRIP_GAP,
+                let c = &self.doc.callouts[i];
+                let x = match c.side {
+                    Side::Right if c.has_connector() => (b.right() - v.x) * k + GRIP_GAP,
                     _ => (b.x - v.x) * k - GRIP_GAP - GRIP.0,
                 };
                 div()

@@ -6,11 +6,12 @@ use image::RgbaImage;
 use tiny_skia::Pixmap;
 use windows::{
     Win32::{
-        Foundation::{HANDLE, HWND, LPARAM, LRESULT, RECT, WPARAM},
+        Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::{
             BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-            DeleteObject, EndPaint, FrameRect, GdiFlush, GetDC, GetStockObject, HBITMAP, HBRUSH, HDC, HGDIOBJ, InvalidateRect, PAINTSTRUCT,
-            ReleaseDC, SRCCOPY, SelectObject, WHITE_BRUSH,
+            DeleteObject, EndPaint, FrameRect, GdiFlush, GetDC, GetMonitorInfoW, GetStockObject, HBITMAP, HBRUSH, HDC, HGDIOBJ,
+            InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, PAINTSTRUCT, ReleaseDC, SRCCOPY, SelectObject,
+            WHITE_BRUSH,
         },
         System::{
             DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData},
@@ -21,7 +22,7 @@ use windows::{
         UI::{
             Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE},
             WindowsAndMessaging::{
-                CreateWindowExW, DefWindowProcW, DestroyWindow, GetSystemMetrics, IDC_CROSS, LoadCursorW, RegisterClassW,
+                CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetSystemMetrics, IDC_CROSS, LoadCursorW, RegisterClassW,
                 SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SetForegroundWindow, ShowWindow,
                 WA_INACTIVE, WM_ACTIVATE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN,
                 WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -78,6 +79,27 @@ pub async fn select_region() -> Option<RgbaImage> {
     // On failure `done` is dropped, which ends the wait below.
     unsafe { open_overlay(done) };
     result.recv().await.ok().flatten()
+}
+
+/// The whole monitor under the pointer, as it is now.
+pub fn grab_screen() -> Option<RgbaImage> {
+    unsafe {
+        let mut cursor = POINT::default();
+        GetCursorPos(&mut cursor).ok()?;
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut info).ok().ok()?;
+        let r = info.rcMonitor;
+        let size = (r.right - r.left, r.bottom - r.top);
+        let shot = Dib::new(size)?;
+        let screen = GetDC(None);
+        let copied = BitBlt(shot.dc, 0, 0, size.0, size.1, Some(screen), r.left, r.top, SRCCOPY);
+        ReleaseDC(None, screen);
+        copied.ok()?;
+        _ = GdiFlush();
+        // The screenshot is BGRA with no alpha.
+        let rgba = shot.pixels().chunks(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
+        RgbaImage::from_raw(size.0 as u32, size.1 as u32, rgba)
+    }
 }
 
 thread_local! {

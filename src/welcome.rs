@@ -28,9 +28,13 @@ impl Render for Welcome {
         let k = &cx.global::<AppState>().settings.keys;
         let keys = [
             ("Capture", display(&k.capture)),
+            ("Capture screen", display(&k.capture_screen)),
+            ("Reopen last", display(&k.reopen)),
             ("Callout", "Click or drag".into()),
             ("Arrow", format!("Hold {} and drag", display(&k.arrow))),
             ("Rectangle", format!("Hold {} and drag", display(&k.rect))),
+            ("Text box", format!("Hold {} and click", display(&k.text))),
+            ("Done with a box", "Right-click".into()),
             ("Undo", display(&k.undo)),
             ("Copy and close", display(&k.copy)),
             ("Save and close", display(&k.save)),

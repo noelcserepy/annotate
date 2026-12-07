@@ -7,7 +7,7 @@ use tray_icon::{
 
 use crate::{Command, history};
 
-const RECENT: usize = 5;
+const RECENT: usize = 10;
 
 pub fn build() -> TrayIcon {
     let builder = TrayIconBuilder::new().with_menu(Box::new(menu()));
@@ -26,14 +26,17 @@ pub fn refresh(tray: &TrayIcon) {
 fn menu() -> Menu {
     let menu = Menu::new();
     menu.append(&MenuItem::with_id(Command::Capture.id(), "Capture", true, None)).unwrap();
-    let recent: Vec<_> = history::list().into_iter().take(RECENT).collect();
-    if !recent.is_empty() {
+    let entries = history::list();
+    if !entries.is_empty() {
         menu.append(&PredefinedMenuItem::separator()).unwrap();
     }
-    for entry in recent {
+    for entry in entries.iter().take(RECENT) {
         let label = entry.taken.format("%b %-d, %H:%M").to_string();
-        let item = IconMenuItem::with_id(Command::Open(entry.id).id(), label, true, thumbnail(&entry.thumb), None);
+        let item = IconMenuItem::with_id(Command::Open(entry.id.clone()).id(), label, true, thumbnail(&entry.thumb), None);
         menu.append(&item).unwrap();
+    }
+    if entries.len() > RECENT {
+        menu.append(&MenuItem::with_id(Command::Library.id(), "More…", true, None)).unwrap();
     }
     menu.append_items(&[
         &PredefinedMenuItem::separator(),

@@ -108,6 +108,8 @@ pub enum Side {
 pub enum Target {
     Point(P),
     Rect(R),
+    /// A text box on its own, without a connector.
+    Free,
 }
 
 /// A connector from `anchor` (on the text box edge) to `target`. The box grows away
@@ -234,11 +236,38 @@ impl Callout {
         }
     }
 
-    /// Where the connector ends: the point itself, or the rect edge facing the box.
+    pub fn has_connector(&self) -> bool {
+        self.target != Target::Free
+    }
+
+    /// The side of its target a box at `b` sits on, and the anchor that puts the box at `b`.
+    /// The box takes the side it is furthest clear of the target on. The current side holds
+    /// until another is clearer by `d.spacing`, so a box dragged along a diagonal doesn't flicker.
+    pub fn facing(&self, b: R, d: &Dims) -> (Side, P) {
+        let t = match self.target {
+            Target::Point(p) => R::new(p.x, p.y, 0., 0.),
+            Target::Rect(r) => r,
+            Target::Free => return (self.side, anchor_for(self.side, b, d)),
+        };
+        let clear = [
+            (Side::Right, b.x - t.right()),
+            (Side::Left, t.x - b.right()),
+            (Side::Bottom, b.y - t.bottom()),
+            (Side::Top, t.y - b.bottom()),
+        ];
+        let (best, most) = clear.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        let current = clear.into_iter().find(|(s, _)| *s == self.side).unwrap().1;
+        let side = if current + d.spacing >= most { self.side } else { best };
+        (side, anchor_for(side, b, d))
+    }
+
+    /// Where the connector ends: the point itself, or the rect edge facing the box. A free box's
+    /// own anchor.
     pub fn tip(&self) -> P {
         let a = self.anchor;
         match self.target {
             Target::Point(p) => p,
+            Target::Free => a,
             Target::Rect(r) => match self.side {
                 Side::Right => P::new(r.right(), a.y.clamp(r.y, r.bottom())),
                 Side::Left => P::new(r.x, a.y.clamp(r.y, r.bottom())),
@@ -269,6 +298,17 @@ impl Callout {
     }
 }
 
+/// The anchor that puts a box on `side` at `b`: the inverse of `Callout::box_rect`.
+fn anchor_for(side: Side, b: R, d: &Dims) -> P {
+    let first_line = b.y + d.pad_y + d.line / 2.;
+    match side {
+        Side::Right => P::new(b.x, first_line),
+        Side::Left => P::new(b.right(), first_line),
+        Side::Top => P::new(b.center().x, b.bottom()),
+        Side::Bottom => P::new(b.center().x, b.y),
+    }
+}
+
 /// Pick the image edge nearest the target and an anchor just beyond it, level with the
 /// target. `separate` moves it off any neighbour.
 pub fn place(target: &Target, image: (f32, f32), d: &Dims) -> (Side, P) {
@@ -276,6 +316,7 @@ pub fn place(target: &Target, image: (f32, f32), d: &Dims) -> (Side, P) {
     let region = match *target {
         Target::Point(p) => R::new(p.x, p.y, 0., 0.),
         Target::Rect(r) => r,
+        Target::Free => R::new(w / 2., h / 2., 0., 0.),
     };
     let c = region.center();
     let side = [(Side::Right, w - region.right()), (Side::Left, region.x), (Side::Bottom, h - region.bottom()), (Side::Top, region.y)]
@@ -299,12 +340,14 @@ pub fn place(target: &Target, image: (f32, f32), d: &Dims) -> (Side, P) {
 /// Boxes line up in `foot` order. A box clears the one before it, and the tip of any earlier
 /// connector that reaches its tip from before it with a 45° cone edge ahead of this one's.
 /// Pushing a box later along the side satisfies both, and only later boxes move.
+///
+/// Free boxes stay where the user put them, and the others clear them too.
 pub fn separate(callouts: &[Callout], boxes: &mut [R], d: &Dims) -> Vec<P> {
     let mut anchors: Vec<P> = callouts.iter().map(|c| c.anchor).collect();
-    let mut placed: Vec<usize> = Vec::new();
+    let mut placed: Vec<usize> = (0..callouts.len()).filter(|&i| !callouts[i].has_connector()).collect();
     for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
         let along_x = matches!(side, Side::Top | Side::Bottom);
-        let mut order: Vec<usize> = (0..callouts.len()).filter(|&i| callouts[i].side == side).collect();
+        let mut order: Vec<usize> = (0..callouts.len()).filter(|&i| callouts[i].side == side && callouts[i].has_connector()).collect();
         order.sort_by(|&a, &b| callouts[a].foot().total_cmp(&callouts[b].foot()));
         let along = |p: P| if along_x { p.x } else { p.y };
         let behind = |b: &R, p: &R| if along_x { b.x < p.right() + d.spacing } else { b.y < p.bottom() + d.spacing };
@@ -333,4 +376,93 @@ pub fn separate(callouts: &[Callout], boxes: &mut [R], d: &Dims) -> Vec<P> {
         }
     }
     anchors
+}
+
+/// A connector to route: from its box's anchor on `side` to `tip`.
+pub struct Connector {
+    pub from: P,
+    pub to: P,
+    pub side: Side,
+    /// Its own box, which it may touch.
+    pub own: usize,
+}
+
+/// Each connector's path, from its anchor to its tip. A connector runs straight unless that
+/// crosses another line or box, and then takes one 45° bend if a bent path crosses fewer.
+/// `arrows` are fixed lines the connectors steer around.
+pub fn route(connectors: &[Connector], arrows: &[(P, P)], boxes: &[R]) -> Vec<Vec<P>> {
+    let mut paths: Vec<Vec<P>> = connectors.iter().map(|c| vec![c.from, c.to]).collect();
+    // Each pass steers around the paths the last one chose; two settle every case seen so far.
+    for _ in 0..2 {
+        for (i, c) in connectors.iter().enumerate() {
+            let others: Vec<(P, P)> = paths
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .flat_map(|(_, path)| path.windows(2).map(|s| (s[0], s[1])))
+                .chain(arrows.iter().copied())
+                .collect();
+            let cost = |path: &[P]| {
+                let segments = || path.windows(2).map(|s| (s[0], s[1]));
+                let lines = segments().map(|(a, b)| others.iter().filter(|&&(c, d)| crosses(a, b, c, d)).count()).sum::<usize>();
+                let over = |r: &R| segments().any(|(a, b)| hits_rect(a, b, &r.inflate(-1.)));
+                let covered = boxes.iter().enumerate().filter(|&(j, r)| j != c.own && over(r)).count();
+                2 * lines + covered
+            };
+            let candidates = std::iter::once(vec![c.from, c.to]).chain(bends(c));
+            // Ties go to the earlier candidate, so a path only bends when that helps.
+            paths[i] = candidates.min_by_key(|path| cost(path)).unwrap();
+        }
+    }
+    paths
+}
+
+/// The two paths from `c.from` to `c.to` with one 45° bend: straight along an axis then
+/// diagonal, and diagonal then along the axis. None leaves its box along the box's edge.
+fn bends(c: &Connector) -> Vec<Vec<P>> {
+    let d = c.to - c.from;
+    let m = d.x.abs().min(d.y.abs());
+    // An axis-aligned or diagonal connector is already as straight as a bend would make it.
+    if m < 1. || (d.x.abs() - d.y.abs()).abs() < 1. {
+        return Vec::new();
+    }
+    let diagonal = P::new(m * d.x.signum(), m * d.y.signum());
+    let along_edge = match c.side {
+        Side::Left | Side::Right => d.y.abs() > d.x.abs(),
+        Side::Top | Side::Bottom => d.x.abs() > d.y.abs(),
+    };
+    let axis_first = vec![c.from, c.to - diagonal, c.to];
+    let diagonal_first = vec![c.from, c.from + diagonal, c.to];
+    if along_edge { vec![diagonal_first] } else { vec![axis_first, diagonal_first] }
+}
+
+/// Whether segments `ab` and `cd` cross. Touching at an end doesn't count, so connectors
+/// sharing a tip don't cross.
+fn crosses(a: P, b: P, c: P, d: P) -> bool {
+    let side = |o: P, p: P, q: P| (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
+    side(c, d, a) * side(c, d, b) < 0. && side(a, b, c) * side(a, b, d) < 0.
+}
+
+/// Whether segment `ab` passes through `r`.
+fn hits_rect(a: P, b: P, r: &R) -> bool {
+    let d = b - a;
+    let (mut t0, mut t1) = (0f32, 1f32);
+    for (p, q) in [(-d.x, a.x - r.x), (d.x, r.right() - a.x), (-d.y, a.y - r.y), (d.y, r.bottom() - a.y)] {
+        if p == 0. {
+            if q < 0. {
+                return false;
+            }
+            continue;
+        }
+        let t = q / p;
+        if p < 0. {
+            t0 = t0.max(t);
+        } else {
+            t1 = t1.min(t);
+        }
+        if t0 > t1 {
+            return false;
+        }
+    }
+    r.w > 0. && r.h > 0.
 }

@@ -3,8 +3,8 @@
 use gpui::Window;
 use objc2::{MainThreadMarker, rc::Retained};
 use objc2_app_kit::{
-    NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSEventModifierFlags, NSPasteboard, NSPasteboardTypePNG,
-    NSPasteboardTypeTIFF, NSView, NSWindow,
+    NSApplication, NSApplicationActivationPolicy, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSPasteboard, NSPasteboardTypePNG,
+    NSPasteboardTypeTIFF, NSScreen, NSView, NSWindow,
 };
 use objc2_foundation::{NSData, NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -24,6 +24,18 @@ pub fn current_key() -> Option<(&'static str, bool)> {
     let code = event.keyCode() as usize;
     let key = ANSI.get(code..code + 1).filter(|k| *k != "_")?;
     Some((key, event.modifierFlags().contains(NSEventModifierFlags::Shift)))
+}
+
+/// The display under the pointer, numbered as `screencapture -D` takes it: 1 is the main display.
+pub fn pointer_display() -> usize {
+    let Some(mtm) = MainThreadMarker::new() else { return 1 };
+    let p = NSEvent::mouseLocation();
+    let screens = NSScreen::screens(mtm);
+    let under = screens.iter().position(|s| {
+        let f = s.frame();
+        p.x >= f.origin.x && p.x <= f.origin.x + f.size.width && p.y >= f.origin.y && p.y <= f.origin.y + f.size.height
+    });
+    under.map_or(1, |i| i + 1)
 }
 
 pub fn ns_window(window: &Window) -> Option<Retained<NSWindow>> {
