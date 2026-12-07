@@ -118,9 +118,13 @@ function save-shot($name, $rect) {
 # The user's combo for a global shortcut: capture, capture_screen or reopen.
 function hotkey($name = "capture") {
     $settings = Join-Path $env:APPDATA "Annotate\settings.json"
-    # Settings that never changed the shortcut don't list it.
     $keys = if (Test-Path $settings) { (Get-Content $settings -Raw | ConvertFrom-Json).keys.$name }
-    if ($keys) { $keys } else { @{ capture = "ctrl+shift+4"; capture_screen = "ctrl+shift+5"; reopen = "ctrl+shift+3" }[$name] }
+    if ($keys) { return $keys }
+    # Settings that never changed the shortcut don't list it. The default is in `Keys::default`
+    # of the source the installed exe was built from, where MOD is ctrl on Windows.
+    $source = Get-Content "C:\Users\Admin\src\annotate\src\settings.rs" -Raw
+    if ($source -match "(?m)^\s*$name\s*:\s*format!\(""\{MOD\}\+([^""]+)""\)") { return "ctrl+$($Matches[1])" }
+    throw "no default for the $name shortcut in settings.rs"
 }
 
 $job = (Get-Content (Join-Path $root "job.txt") -Raw).Trim().Split(" ")

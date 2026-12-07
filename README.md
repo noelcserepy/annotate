@@ -32,23 +32,7 @@ Free and offline. No account, nothing uploaded.
 
 ## Keys
 
-| Action | macOS | Windows |
-| --- | --- | --- |
-| Capture, from any app | Cmd+Shift+4 | Ctrl+Shift+4 |
-| Capture the whole screen, from any app | Cmd+Shift+5 | Ctrl+Shift+5 |
-| Reopen the last capture, from any app | Cmd+Shift+3 | Ctrl+Shift+3 |
-| Callout | Click a spot, or drag a box around something | same |
-| Arrow | Hold A and drag | same |
-| Rectangle | Hold R and drag | same |
-| Text box without a connector | Hold T and click | same |
-| Done with a box | Right-click | same |
-| Delete selected | Backspace | Backspace |
-| Undo | Cmd+Z | Ctrl+Z |
-| Copy and close | Cmd+C | Ctrl+C |
-| Save and close | Cmd+S | Ctrl+S |
-| Close | Esc | Esc |
-
-Settings lets you record a different key for each of these that has one. Clicks and right-click stay as they are.
+The welcome window on first launch and Settings > Shortcuts list every key, and Settings lets you record a different one for each.
 
 ## What else it does
 
