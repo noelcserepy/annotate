@@ -89,16 +89,8 @@ pub fn grab_screen() -> Option<RgbaImage> {
         let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut info).ok().ok()?;
         let r = info.rcMonitor;
-        let size = (r.right - r.left, r.bottom - r.top);
-        let shot = Dib::new(size)?;
-        let screen = GetDC(None);
-        let copied = BitBlt(shot.dc, 0, 0, size.0, size.1, Some(screen), r.left, r.top, SRCCOPY);
-        ReleaseDC(None, screen);
-        copied.ok()?;
-        _ = GdiFlush();
-        // The screenshot is BGRA with no alpha.
-        let rgba = shot.pixels().chunks(4).flat_map(|p| [p[2], p[1], p[0], 255]).collect();
-        RgbaImage::from_raw(size.0 as u32, size.1 as u32, rgba)
+        let shot = Dib::grab(r)?;
+        shot.rgba(RECT { left: 0, top: 0, right: r.right - r.left, bottom: r.bottom - r.top })
     }
 }
 
@@ -124,14 +116,9 @@ unsafe fn open_overlay(done: async_channel::Sender<Option<RgbaImage>>) -> Option
     unsafe {
         let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
         let size = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
-        let shot = Dib::new(size)?;
+        let shot = Dib::grab(RECT { left: x, top: y, right: x + size.0, bottom: y + size.1 })?;
         let mut dim = Dib::new(size)?;
         let back = Dib::new(size)?;
-        let screen = GetDC(None);
-        let copied = BitBlt(shot.dc, 0, 0, size.0, size.1, Some(screen), x, y, SRCCOPY);
-        ReleaseDC(None, screen);
-        copied.ok()?;
-        _ = GdiFlush();
         for (d, s) in dim.pixels_mut().iter_mut().zip(shot.pixels()) {
             *d = (*s as u32 * 3 / 5) as u8;
         }
@@ -240,11 +227,7 @@ impl Overlay {
         if w < 3 || h < 3 {
             return None;
         }
-        let rows = self.shot.pixels().chunks(self.size.0 as usize * 4).skip(r.top as usize).take(h as usize);
-        // The screenshot is BGRA with no alpha.
-        let rgba =
-            rows.flat_map(|row| row[r.left as usize * 4..r.right as usize * 4].chunks(4).flat_map(|p| [p[2], p[1], p[0], 255])).collect();
-        RgbaImage::from_raw(w as u32, h as u32, rgba)
+        self.shot.rgba(r)
     }
 
     fn paint(&self, hdc: HDC, area: RECT) {
@@ -270,6 +253,7 @@ struct Dib {
     bitmap: HBITMAP,
     old: HGDIOBJ,
     bits: *mut u8,
+    width: i32,
     len: usize,
 }
 
@@ -293,8 +277,31 @@ impl Dib {
             let bitmap = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
             let dc = CreateCompatibleDC(None);
             let old = SelectObject(dc, bitmap.into());
-            Some(Dib { dc, bitmap, old, bits: bits.cast(), len: w as usize * h as usize * 4 })
+            Some(Dib { dc, bitmap, old, bits: bits.cast(), width: w, len: w as usize * h as usize * 4 })
         }
+    }
+
+    /// A copy of the screen inside `r`, in virtual-screen pixels.
+    unsafe fn grab(r: RECT) -> Option<Self> {
+        let size = (r.right - r.left, r.bottom - r.top);
+        unsafe {
+            let shot = Dib::new(size)?;
+            let screen = GetDC(None);
+            let copied = BitBlt(shot.dc, 0, 0, size.0, size.1, Some(screen), r.left, r.top, SRCCOPY);
+            ReleaseDC(None, screen);
+            copied.ok()?;
+            _ = GdiFlush();
+            Some(shot)
+        }
+    }
+
+    /// The pixels inside `r` of a screen copy, which is BGRA with no alpha, as an opaque image.
+    fn rgba(&self, r: RECT) -> Option<RgbaImage> {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let rows = self.pixels().chunks(self.width as usize * 4).skip(r.top as usize).take(h as usize);
+        let rgba =
+            rows.flat_map(|row| row[r.left as usize * 4..r.right as usize * 4].chunks(4).flat_map(|p| [p[2], p[1], p[0], 255])).collect();
+        RgbaImage::from_raw(w as u32, h as u32, rgba)
     }
 
     fn pixels(&self) -> &[u8] {

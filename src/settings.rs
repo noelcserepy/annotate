@@ -113,7 +113,7 @@ impl Shortcut {
         GLOBAL.contains(&self)
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Shortcut::Capture => "Capture (anywhere)",
             Shortcut::CaptureScreen => "Capture screen (anywhere)",

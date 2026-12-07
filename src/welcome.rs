@@ -2,7 +2,10 @@
 
 use gpui::{App, AppContext, Context, MouseButton, Window, div, prelude::*, px, rgb, size};
 
-use crate::{AppState, settings::display};
+use crate::{
+    AppState,
+    settings::{GLOBAL, display},
+};
 
 #[cfg(target_os = "macos")]
 const HOME: &str = "Annotate lives in the menu bar.";
@@ -26,10 +29,8 @@ pub struct Welcome;
 impl Render for Welcome {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let k = &cx.global::<AppState>().settings.keys;
-        let keys = [
-            ("Capture", display(&k.capture)),
-            ("Capture screen", display(&k.capture_screen)),
-            ("Reopen last", display(&k.reopen)),
+        let global = GLOBAL.iter().map(|s| (s.label(), display(s.of(k))));
+        let editor = [
             ("Callout", "Click or drag".into()),
             ("Arrow", format!("Hold {} and drag", display(&k.arrow))),
             ("Rectangle", format!("Hold {} and drag", display(&k.rect))),
@@ -40,6 +41,7 @@ impl Render for Welcome {
             ("Save and close", display(&k.save)),
             ("Close", display(&k.close)),
         ];
+        let keys: Vec<(&str, String)> = global.chain(editor).collect();
         let button = || div().px_4().h(px(26.)).flex().items_center().rounded_md().cursor_pointer();
         let muted = rgb(0x98989d);
 

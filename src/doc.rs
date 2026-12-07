@@ -388,26 +388,26 @@ pub struct Connector {
 }
 
 /// Each connector's path, from its anchor to its tip. A connector runs straight unless that
-/// crosses another line or box, and then takes one 45° bend if a bent path crosses fewer.
-/// `arrows` are fixed lines the connectors steer around.
+/// meets another line or crosses a box, and then takes one 45° bend if a bent path meets and
+/// crosses fewer in all. `arrows` are fixed lines the connectors steer around.
 pub fn route(connectors: &[Connector], arrows: &[(P, P)], boxes: &[R]) -> Vec<Vec<P>> {
     let mut paths: Vec<Vec<P>> = connectors.iter().map(|c| vec![c.from, c.to]).collect();
+    let arrows: Vec<Vec<P>> = arrows.iter().map(|&(a, b)| vec![a, b]).collect();
     // Each pass steers around the paths the last one chose; two settle every case seen so far.
     for _ in 0..2 {
         for (i, c) in connectors.iter().enumerate() {
-            let others: Vec<(P, P)> = paths
+            let others: Vec<&[P]> = paths
                 .iter()
                 .enumerate()
                 .filter(|&(j, _)| j != i)
-                .flat_map(|(_, path)| path.windows(2).map(|s| (s[0], s[1])))
-                .chain(arrows.iter().copied())
+                .map(|(_, path)| path.as_slice())
+                .chain(arrows.iter().map(Vec::as_slice))
                 .collect();
             let cost = |path: &[P]| {
-                let segments = || path.windows(2).map(|s| (s[0], s[1]));
-                let lines = segments().map(|(a, b)| others.iter().filter(|&&(c, d)| crosses(a, b, c, d)).count()).sum::<usize>();
-                let over = |r: &R| segments().any(|(a, b)| hits_rect(a, b, &r.inflate(-1.)));
+                let lines = others.iter().filter(|other| meets(path, other)).count();
+                let over = |r: &R| path.windows(2).any(|s| hits_rect(s[0], s[1], &r.inflate(-1.)));
                 let covered = boxes.iter().enumerate().filter(|&(j, r)| j != c.own && over(r)).count();
-                2 * lines + covered
+                lines + covered
             };
             let candidates = std::iter::once(vec![c.from, c.to]).chain(bends(c));
             // Ties go to the earlier candidate, so a path only bends when that helps.
@@ -436,11 +436,68 @@ fn bends(c: &Connector) -> Vec<Vec<P>> {
     if along_edge { vec![diagonal_first] } else { vec![axis_first, diagonal_first] }
 }
 
-/// Whether segments `ab` and `cd` cross. Touching at an end doesn't count, so connectors
-/// sharing a tip don't cross.
-fn crosses(a: P, b: P, c: P, d: P) -> bool {
-    let side = |o: P, p: P, q: P| (p.x - o.x) * (q.y - o.y) - (p.y - o.y) * (q.x - o.x);
-    side(c, d, a) * side(c, d, b) < 0. && side(a, b, c) * side(a, b, d) < 0.
+/// Whether two polylines cross, touch or run along each other anywhere. Sharing an end of
+/// both doesn't count, so connectors to the same tip don't meet.
+fn meets(a: &[P], b: &[P]) -> bool {
+    let ends = |path: &[P], p: P| [path[0], path[path.len() - 1]].iter().any(|&e| near(e, p));
+    let segments = |path: &[P]| path.windows(2).map(|s| (s[0], s[1])).collect::<Vec<_>>();
+    let (sa, sb) = (segments(a), segments(b));
+    sa.iter().any(|&(p, q)| {
+        sb.iter().any(|&(r, s)| match contact(p, q, r, s) {
+            Contact::None => false,
+            Contact::Along => true,
+            Contact::At(x) => !(ends(a, x) && ends(b, x)),
+        })
+    })
+}
+
+enum Contact {
+    None,
+    /// The segments run along each other for some length.
+    Along,
+    /// They meet at one point.
+    At(P),
+}
+
+/// Within half a pixel, so a tip computed twice still counts as the same point.
+fn near(a: P, b: P) -> bool {
+    let d = a - b;
+    d.x * d.x + d.y * d.y < 0.25
+}
+
+/// Where segments `ab` and `cd` meet.
+fn contact(a: P, b: P, c: P, d: P) -> Contact {
+    let cross = |u: P, v: P| u.x * v.y - u.y * v.x;
+    let (r, s) = (b - a, d - c);
+    let denom = cross(r, s);
+    let len = |v: P| (v.x * v.x + v.y * v.y).sqrt();
+    // How far `p` lies off the line through `o` along `v`, in pixels.
+    let off = |o: P, v: P, p: P| cross(v, p - o).abs() / len(v).max(f32::EPSILON);
+    if denom.abs() <= f32::EPSILON * len(r) * len(s) * 16. {
+        if off(a, r, c) > 0.5 {
+            return Contact::None;
+        }
+        // Parallel on one line: project `cd` onto `ab` and see how much they share.
+        let along = |p: P| ((p - a).x * r.x + (p - a).y * r.y) / len(r).max(f32::EPSILON);
+        let (t0, t1) = (along(c).min(along(d)), along(c).max(along(d)));
+        let (lo, hi) = (t0.max(0.), t1.min(len(r)));
+        return if hi - lo > 0.5 {
+            Contact::Along
+        } else if hi - lo >= -0.5 {
+            let t = (lo + hi) / 2. / len(r).max(f32::EPSILON);
+            Contact::At(P::new(a.x + r.x * t, a.y + r.y * t))
+        } else {
+            Contact::None
+        };
+    }
+    let t = cross(c - a, s) / denom;
+    let u = cross(c - a, r) / denom;
+    // Half a pixel of slack at each end, so a line ending on another counts as meeting it.
+    let (st, su) = (0.5 / len(r).max(f32::EPSILON), 0.5 / len(s).max(f32::EPSILON));
+    if t < -st || t > 1. + st || u < -su || u > 1. + su {
+        return Contact::None;
+    }
+    Contact::At(P::new(a.x + r.x * t, a.y + r.y * t))
 }
 
 /// Whether segment `ab` passes through `r`.
@@ -465,4 +522,64 @@ fn hits_rect(a: P, b: P, r: &R) -> bool {
         }
     }
     r.w > 0. && r.h > 0.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connector(from: (f32, f32), to: (f32, f32)) -> Connector {
+        Connector { from: P::new(from.0, from.1), to: P::new(to.0, to.1), side: Side::Right, own: 0 }
+    }
+
+    fn points(path: &[P]) -> Vec<(f32, f32)> {
+        path.iter().map(|p| (p.x, p.y)).collect()
+    }
+
+    /// The connector's own box, and a box its straight path runs through.
+    const BOXES: [R; 2] = [R { x: 200., y: 80., w: 80., h: 40. }, R { x: 90., y: 140., w: 20., h: 20. }];
+
+    #[test]
+    fn runs_straight_with_nothing_in_the_way() {
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[], &BOXES[..1]);
+        assert_eq!(points(&paths[0]), [(200., 100.), (0., 200.)]);
+    }
+
+    #[test]
+    fn bends_around_a_box() {
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[], &BOXES);
+        assert_eq!(paths[0].len(), 3);
+    }
+
+    #[test]
+    fn never_bends_onto_an_arrow_shaft() {
+        let arrow = (P::new(120., 100.), P::new(180., 100.));
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[arrow], &BOXES);
+        assert_eq!(points(&paths[0]), [(200., 100.), (100., 200.), (0., 200.)]);
+    }
+
+    #[test]
+    fn never_bends_where_a_line_passes_through_the_bend() {
+        let arrow = (P::new(100., 50.), P::new(100., 150.));
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[arrow], &BOXES);
+        assert_eq!(points(&paths[0]), [(200., 100.), (100., 200.), (0., 200.)]);
+    }
+
+    #[test]
+    fn connectors_sharing_a_tip_stay_straight() {
+        let mut lower = connector((200., 300.), (0., 200.));
+        lower.own = 1;
+        let boxes = [BOXES[0], R::new(200., 280., 80., 40.)];
+        let paths = route(&[connector((200., 100.), (0., 200.)), lower], &[], &boxes);
+        assert!(paths.iter().all(|p| p.len() == 2));
+    }
+
+    #[test]
+    fn a_bend_must_cross_fewer_in_all() {
+        // Straight crosses one line; each bend crosses one box instead.
+        let arrow = (P::new(90., 130.), P::new(110., 170.));
+        let boxes = [BOXES[0], R::new(140., 95., 20., 10.), R::new(40., 195., 20., 10.)];
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[arrow], &boxes);
+        assert_eq!(paths[0].len(), 2);
+    }
 }
