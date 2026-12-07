@@ -3,6 +3,7 @@
 mod doc;
 mod editor;
 mod history;
+mod library;
 #[cfg(target_os = "macos")]
 mod mac;
 mod render;
@@ -16,14 +17,19 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey:
 use gpui::{App, AppContext, Application, Bounds, Global, TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, px, size};
 use tray_icon::{TrayIcon, menu::MenuEvent};
 
-use settings::{Settings, SettingsView};
+use library::Library;
+use settings::{GLOBAL, Settings, SettingsView, Shortcut};
 
 pub enum Command {
     Capture,
     /// Reopen the editor for a history entry.
     Open(String),
+    /// The window listing more history than the menu has room for.
+    Library,
     Settings,
     Quit,
+    /// A global shortcut was pressed, by its hotkey id.
+    Hotkey(u32),
 }
 
 impl Command {
@@ -31,14 +37,17 @@ impl Command {
         match self {
             Command::Capture => "capture".into(),
             Command::Open(id) => format!("open:{id}"),
+            Command::Library => "library".into(),
             Command::Settings => "settings".into(),
             Command::Quit => "quit".into(),
+            Command::Hotkey(id) => format!("hotkey:{id}"),
         }
     }
 
     fn from_id(id: &str) -> Option<Command> {
         match id {
             "capture" => Some(Command::Capture),
+            "library" => Some(Command::Library),
             "settings" => Some(Command::Settings),
             "quit" => Some(Command::Quit),
             _ => id.strip_prefix("open:").map(|id| Command::Open(id.into())),
@@ -49,9 +58,11 @@ impl Command {
 pub struct AppState {
     pub settings: Settings,
     hotkeys: GlobalHotKeyManager,
-    hotkey: Option<HotKey>,
+    /// The global shortcuts registered now.
+    registered: Vec<(HotKey, Shortcut)>,
     capturing: bool,
     settings_window: Option<WindowHandle<SettingsView>>,
+    library_window: Option<WindowHandle<Library>>,
     tray: TrayIcon,
 }
 
@@ -63,52 +74,76 @@ impl AppState {
         let before = state.settings.clone();
         f(&mut state.settings);
         state.settings.save();
-        if before.keys.capture != state.settings.keys.capture {
-            state.set_hotkey(true);
+        let global = |keys: &settings::Keys| GLOBAL.map(|s| s.of(keys).to_string());
+        if global(&before.keys) != global(&state.settings.keys) {
+            state.set_hotkeys(true);
         }
         if before.launch_at_login != state.settings.launch_at_login {
             settings::apply_launch_at_login(state.settings.launch_at_login);
         }
     }
 
-    /// Off while the settings window records a new shortcut, so pressing the current
-    /// one doesn't start a capture.
+    /// Off while the settings window records a new shortcut, so pressing a current one
+    /// doesn't start a capture.
     pub fn set_hotkey_enabled(enabled: bool, cx: &mut App) {
-        cx.global_mut::<AppState>().set_hotkey(enabled);
+        cx.global_mut::<AppState>().set_hotkeys(enabled);
     }
 
-    fn set_hotkey(&mut self, enabled: bool) {
-        if let Some(old) = self.hotkey.take() {
+    fn set_hotkeys(&mut self, enabled: bool) {
+        for (old, _) in self.registered.drain(..) {
             self.hotkeys.unregister(old).ok();
         }
         if !enabled {
             return;
         }
-        let keys = &self.settings.keys.capture;
-        match keys.parse::<HotKey>() {
-            Ok(hotkey) => match self.hotkeys.register(hotkey) {
-                Ok(()) => self.hotkey = Some(hotkey),
-                Err(e) => eprintln!("register {keys}: {e}"),
-            },
-            Err(e) => eprintln!("parse {keys}: {e}"),
+        for shortcut in GLOBAL {
+            let keys = shortcut.of(&self.settings.keys);
+            match keys.parse::<HotKey>() {
+                Ok(hotkey) => match self.hotkeys.register(hotkey) {
+                    Ok(()) => self.registered.push((hotkey, shortcut)),
+                    Err(e) => eprintln!("register {keys}: {e}"),
+                },
+                Err(e) => eprintln!("parse {keys}: {e}"),
+            }
         }
     }
 }
 
 fn run(command: Command, cx: &mut App) {
     match command {
-        Command::Capture => capture(cx),
+        Command::Capture => capture(false, cx),
         Command::Open(id) => {
             if let Some(capture) = history::load(&id, &cx.global::<AppState>().settings.style) {
                 editor::open(capture, cx);
             }
         }
+        Command::Library => library::open(cx),
         Command::Settings => open_settings(cx),
         Command::Quit => cx.quit(),
+        Command::Hotkey(id) => {
+            let state = cx.global::<AppState>();
+            match state.registered.iter().find(|(hotkey, _)| hotkey.id() == id).map(|&(_, shortcut)| shortcut) {
+                Some(Shortcut::Capture) => capture(false, cx),
+                Some(Shortcut::CaptureScreen) => capture(true, cx),
+                Some(Shortcut::Reopen) => reopen(cx),
+                _ => {}
+            }
+        }
     }
 }
 
-fn capture(cx: &mut App) {
+/// Bring back the editor that's open, or else the one that closed last.
+fn reopen(cx: &mut App) {
+    if let Some(open) = cx.windows().into_iter().find_map(|w| w.downcast::<editor::Editor>()) {
+        cx.activate(true);
+        open.update(cx, |_, window, _| window.activate_window()).ok();
+    } else if let Some(id) = history::last_touched() {
+        run(Command::Open(id), cx);
+    }
+}
+
+/// Let the user drag out a region to annotate, or take the whole screen.
+fn capture(whole_screen: bool, cx: &mut App) {
     let state = cx.global_mut::<AppState>();
     if state.capturing {
         return;
@@ -117,7 +152,10 @@ fn capture(cx: &mut App) {
     let style = state.settings.style.clone();
     // Activating the app brings all of its windows forward, so close the ones a capture has no use for.
     for window in cx.windows() {
-        if window.downcast::<welcome::Welcome>().is_some() || window.downcast::<SettingsView>().is_some() {
+        let dialog = window.downcast::<welcome::Welcome>().is_some()
+            || window.downcast::<SettingsView>().is_some()
+            || window.downcast::<Library>().is_some();
+        if dialog {
             window.update(cx, |_, window, _| window.remove_window()).ok();
         }
     }
@@ -125,7 +163,7 @@ fn capture(cx: &mut App) {
     // focus comes back to us when screencapture exits and the editor opens in front.
     cx.activate(true);
     cx.spawn(async move |cx| {
-        let capture = history::capture_region(&style, cx).await;
+        let capture = history::capture(&style, whole_screen, cx).await;
         cx.update(|cx| {
             cx.global_mut::<AppState>().capturing = false;
             match capture {
@@ -183,7 +221,7 @@ fn main() {
         let hotkey_tx = tx.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.state == HotKeyState::Pressed {
-                hotkey_tx.try_send(Command::Capture).ok();
+                hotkey_tx.try_send(Command::Hotkey(event.id)).ok();
             }
         }));
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -197,12 +235,13 @@ fn main() {
         let mut state = AppState {
             settings,
             hotkeys: GlobalHotKeyManager::new().unwrap(),
-            hotkey: None,
+            registered: Vec::new(),
             capturing: false,
             settings_window: None,
+            library_window: None,
             tray: tray::build(),
         };
-        state.set_hotkey(true);
+        state.set_hotkeys(true);
         cx.set_global(state);
 
         // GPUI on Windows quits once its last window closes, so keep a hidden one open.

@@ -45,6 +45,10 @@ fn default_save_dir() -> PathBuf {
 pub struct Keys {
     /// Starts a capture from any app.
     pub capture: String,
+    /// Captures the whole screen under the pointer, from any app.
+    pub capture_screen: String,
+    /// Opens the last capture again, from any app.
+    pub reopen: String,
     pub copy: String,
     pub save: String,
     pub undo: String,
@@ -52,6 +56,8 @@ pub struct Keys {
     /// Held while dragging, so a single key without modifiers.
     pub arrow: String,
     pub rect: String,
+    /// Held while clicking.
+    pub text: String,
 }
 
 impl Default for Keys {
@@ -59,76 +65,108 @@ impl Default for Keys {
         // Ctrl on Windows, which keeps Win+Shift+digit for itself.
         Self {
             capture: format!("{MOD}+shift+4"),
+            capture_screen: format!("{MOD}+shift+5"),
+            reopen: format!("{MOD}+shift+3"),
             copy: format!("{MOD}+c"),
             save: format!("{MOD}+s"),
             undo: format!("{MOD}+z"),
             close: "escape".into(),
             arrow: "a".into(),
             rect: "r".into(),
+            text: "t".into(),
         }
     }
 }
 
+/// The shortcuts that work from any app.
+pub const GLOBAL: [Shortcut; 3] = [Shortcut::Capture, Shortcut::CaptureScreen, Shortcut::Reopen];
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Shortcut {
     Capture,
+    CaptureScreen,
+    Reopen,
     Copy,
     Save,
     Undo,
     Close,
     Arrow,
     Rect,
+    Text,
 }
 
 impl Shortcut {
-    const ALL: [Shortcut; 7] =
-        [Shortcut::Capture, Shortcut::Copy, Shortcut::Save, Shortcut::Undo, Shortcut::Close, Shortcut::Arrow, Shortcut::Rect];
+    const ALL: [Shortcut; 10] = [
+        Shortcut::Capture,
+        Shortcut::CaptureScreen,
+        Shortcut::Reopen,
+        Shortcut::Copy,
+        Shortcut::Save,
+        Shortcut::Undo,
+        Shortcut::Close,
+        Shortcut::Arrow,
+        Shortcut::Rect,
+        Shortcut::Text,
+    ];
 
-    fn label(self) -> &'static str {
+    fn global(self) -> bool {
+        GLOBAL.contains(&self)
+    }
+
+    pub fn label(self) -> &'static str {
         match self {
             Shortcut::Capture => "Capture (anywhere)",
+            Shortcut::CaptureScreen => "Capture screen (anywhere)",
+            Shortcut::Reopen => "Reopen last (anywhere)",
             Shortcut::Copy => "Copy and close",
             Shortcut::Save => "Save and close",
             Shortcut::Undo => "Undo",
             Shortcut::Close => "Close",
             Shortcut::Arrow => "Arrow (hold and drag)",
             Shortcut::Rect => "Rectangle (hold and drag)",
+            Shortcut::Text => "Text box (hold and click)",
         }
     }
 
     pub fn of(self, keys: &Keys) -> &str {
         match self {
             Shortcut::Capture => &keys.capture,
+            Shortcut::CaptureScreen => &keys.capture_screen,
+            Shortcut::Reopen => &keys.reopen,
             Shortcut::Copy => &keys.copy,
             Shortcut::Save => &keys.save,
             Shortcut::Undo => &keys.undo,
             Shortcut::Close => &keys.close,
             Shortcut::Arrow => &keys.arrow,
             Shortcut::Rect => &keys.rect,
+            Shortcut::Text => &keys.text,
         }
     }
 
     fn of_mut(self, keys: &mut Keys) -> &mut String {
         match self {
             Shortcut::Capture => &mut keys.capture,
+            Shortcut::CaptureScreen => &mut keys.capture_screen,
+            Shortcut::Reopen => &mut keys.reopen,
             Shortcut::Copy => &mut keys.copy,
             Shortcut::Save => &mut keys.save,
             Shortcut::Undo => &mut keys.undo,
             Shortcut::Close => &mut keys.close,
             Shortcut::Arrow => &mut keys.arrow,
             Shortcut::Rect => &mut keys.rect,
+            Shortcut::Text => &mut keys.text,
         }
     }
 
     /// The combo `k` sets this shortcut to, if it can be one.
     fn accept(self, k: &Keystroke) -> Option<String> {
         let m = &k.modifiers;
-        let keys = if self == Shortcut::Capture { capture_combo(k) } else { combo(k) };
+        let keys = if self.global() { capture_combo(k) } else { combo(k) };
         let ok = match self {
             // A global shortcut without a modifier would swallow that key in every app.
-            Shortcut::Capture => (m.control || m.alt || m.platform) && keys.parse::<global_hotkey::hotkey::HotKey>().is_ok(),
-            Shortcut::Arrow | Shortcut::Rect => !m.modified() && k.key.chars().count() == 1,
-            Shortcut::Copy | Shortcut::Save | Shortcut::Undo | Shortcut::Close => true,
+            _ if self.global() => (m.control || m.alt || m.platform) && keys.parse::<global_hotkey::hotkey::HotKey>().is_ok(),
+            Shortcut::Arrow | Shortcut::Rect | Shortcut::Text => !m.modified() && k.key.chars().count() == 1,
+            _ => true,
         };
         ok.then_some(keys)
     }
@@ -163,8 +201,18 @@ fn path() -> PathBuf {
 }
 
 impl Settings {
+    /// Writes back every effective setting, defaults included, so the file shows the keys in
+    /// use. A file that doesn't parse is left alone.
     pub fn load() -> Self {
-        fs::read(path()).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
+        let settings = match fs::read(path()) {
+            Ok(json) => match serde_json::from_slice::<Self>(&json) {
+                Ok(settings) => settings,
+                Err(_) => return Self::default(),
+            },
+            Err(_) => Self::default(),
+        };
+        settings.save();
+        settings
     }
 
     pub fn save(&self) {

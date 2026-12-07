@@ -55,8 +55,8 @@ func code(_ name: String) -> CGKeyCode {
     fail("unknown key '\(name)'")
 }
 
-func mouse(_ type: CGEventType, _ x: Double, _ y: Double) {
-    let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .left)!
+func mouse(_ type: CGEventType, _ x: Double, _ y: Double, _ button: CGMouseButton = .left) {
+    let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: button)!
     event.setIntegerValueField(.mouseEventClickState, value: 1)
     // A nil source copies the modifier state of earlier posted keys, and screencapture
     // treats a held Control as "copy instead of save".
@@ -112,6 +112,14 @@ case "type":
     }
 case "click":
     drag(num(1), num(2), num(1), num(2))
+case "rclick":
+    // A right click, as a two-finger click on a trackpad sends.
+    let (x, y) = (num(1), num(2))
+    mouse(.mouseMoved, x, y)
+    usleep(200_000)
+    mouse(.rightMouseDown, x, y, .right)
+    mouse(.rightMouseUp, x, y, .right)
+    usleep(300_000)
 case "drag":
     // An optional fifth argument is a key held for the whole drag, like the A or R tool.
     let hold = args.count > 5 ? code(args[5]) : nil

@@ -9,20 +9,26 @@ verify="$repo/target/verify"
 remote='C:\Users\Admin\annotate-verify'
 src='C:\Users\Admin\src\annotate'
 
+# Runs a PowerShell command on the box, whichever shell its sshd starts.
+psh() {
+    ssh "$host" "powershell -NoProfile -ExecutionPolicy Bypass -Command '$1'"
+}
+
 box() {
-    ssh "$host" "New-Item -ItemType Directory -Force $remote | Out-Null"
+    psh "New-Item -ItemType Directory -Force $remote | Out-Null"
     scp -q "$here/box.ps1" "$here/drive.ps1" "$host:C:/Users/Admin/annotate-verify/"
-    ssh "$host" "powershell -NoProfile -ExecutionPolicy Bypass -File $remote\\box.ps1 $*" | tr -d '\r'
+    psh "& $remote\\box.ps1 $*" | tr -d '\r'
 }
 
 # Replaces the box's source with this checkout, keeping its target dir.
 push_source() {
     tgz=$(mktemp -t annotate-src).tgz
     COPYFILE_DISABLE=1 tar --exclude=./target --exclude=./.git -czf "$tgz" -C "$repo" .
-    ssh "$host" "New-Item -ItemType Directory -Force $src | Out-Null; Get-ChildItem $src -Exclude target | Remove-Item -Recurse -Force"
+    psh "New-Item -ItemType Directory -Force $src | Out-Null; Get-ChildItem $src -Exclude target | Remove-Item -Recurse -Force"
     scp -q "$tgz" "$host:C:/Users/Admin/src/annotate.tgz"
     rm "$tgz"
-    ssh "$host" "tar -xzf C:\\Users\\Admin\\src\\annotate.tgz -C $src"
+    # Windows' own tar, not the GNU tar a Git Bash PATH puts first.
+    psh "C:\\Windows\\System32\\tar.exe -xzf C:\\Users\\Admin\\src\\annotate.tgz -C $src"
 }
 
 run_dir() {
@@ -35,7 +41,7 @@ shift || true
 case "$cmd" in
     deploy)
         push_source
-        ssh "$host" "cd $src; cargo build --release --locked; exit \$LASTEXITCODE"
+        psh "cd $src; cargo build --release --locked; exit \$LASTEXITCODE"
         box install
         ;;
     launch)
@@ -78,7 +84,7 @@ case "$cmd" in
         ;;
     cleanup)
         box cleanup
-        ssh "$host" "Remove-Item -Recurse -Force $remote"
+        psh "Remove-Item -Recurse -Force $remote"
         [[ -f "$verify/current-win" ]] && echo "evidence kept in $(cat "$verify/current-win")" && rm "$verify/current-win"
         ;;
     *)

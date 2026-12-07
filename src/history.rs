@@ -26,6 +26,8 @@ pub struct Entry {
     pub id: String,
     pub taken: DateTime<Local>,
     pub thumb: PathBuf,
+    /// When its editor last closed, in Unix millis.
+    pub touched: u128,
 }
 
 fn root() -> PathBuf {
@@ -36,13 +38,14 @@ fn dir(id: &str) -> PathBuf {
     root().join(id)
 }
 
-/// Let the user drag out a region of the screen, to annotate in `style`. `None` if they cancelled.
-pub async fn capture_region(style: &Style, cx: &AsyncApp) -> Option<Capture> {
+/// Let the user drag out a region of the screen, or take the whole screen under the pointer,
+/// to annotate in `style`. `None` if they cancelled.
+pub async fn capture(style: &Style, whole_screen: bool, cx: &AsyncApp) -> Option<Capture> {
     let millis = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
     let id = format!("{millis:015}");
     fs::create_dir_all(dir(&id)).ok()?;
     let path = dir(&id).join("original.png");
-    snap(&path, cx).await;
+    snap(&path, whole_screen, cx).await;
     let capture = load(&id, style);
     if capture.is_none() {
         fs::remove_dir_all(dir(&id)).ok();
@@ -51,15 +54,17 @@ pub async fn capture_region(style: &Style, cx: &AsyncApp) -> Option<Capture> {
 }
 
 #[cfg(target_os = "macos")]
-async fn snap(path: &Path, cx: &AsyncApp) {
+async fn snap(path: &Path, whole_screen: bool, cx: &AsyncApp) {
+    let what = if whole_screen { format!("-D{}", crate::mac::pointer_display()) } else { "-i".into() };
     let path = path.to_owned();
-    let screencapture = async move { std::process::Command::new("/usr/sbin/screencapture").args(["-i", "-x"]).arg(&path).status() };
+    let screencapture = async move { std::process::Command::new("/usr/sbin/screencapture").args([&what, "-x"]).arg(&path).status() };
     cx.background_executor().spawn(screencapture).await.ok();
 }
 
 #[cfg(target_os = "windows")]
-async fn snap(path: &Path, _: &AsyncApp) {
-    if let Some(image) = crate::win::select_region().await {
+async fn snap(path: &Path, whole_screen: bool, _: &AsyncApp) {
+    let image = if whole_screen { crate::win::grab_screen() } else { crate::win::select_region().await };
+    if let Some(image) = image {
         image.save(path).ok();
     }
 }
@@ -129,9 +134,17 @@ pub fn list() -> Vec<Entry> {
             // Ids are capture times in Unix millis.
             let taken = DateTime::from_timestamp_millis(id.parse().ok()?)?.with_timezone(&Local);
             let thumb = thumbs(&e.path()).into_iter().max().unwrap_or_else(|| e.path().join("original.png"));
-            thumb.exists().then_some(Entry { id, taken, thumb })
+            // Every close saves a thumbnail named for the time.
+            let stamp = thumb.file_stem().and_then(|n| n.to_str()?.strip_prefix("thumb-")?.parse().ok());
+            let touched = stamp.unwrap_or(taken.timestamp_millis() as u128);
+            thumb.exists().then_some(Entry { id, taken, thumb, touched })
         })
         .collect();
     entries.sort_by(|a, b| b.id.cmp(&a.id));
     entries
+}
+
+/// The capture whose editor closed last.
+pub fn last_touched() -> Option<String> {
+    list().into_iter().max_by_key(|e| e.touched).map(|e| e.id)
 }

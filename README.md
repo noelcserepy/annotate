@@ -32,23 +32,12 @@ Free and offline. No account, nothing uploaded.
 
 ## Keys
 
-| Action | macOS | Windows |
-| --- | --- | --- |
-| Capture, from any app | Cmd+Shift+4 | Ctrl+Shift+4 |
-| Callout | Click a spot, or drag a box around something | same |
-| Arrow | Hold A and drag | same |
-| Rectangle | Hold R and drag | same |
-| Delete selected | Backspace | Backspace |
-| Undo | Cmd+Z | Ctrl+Z |
-| Copy and close | Cmd+C | Ctrl+C |
-| Save and close | Cmd+S | Ctrl+S |
-| Close | Esc | Esc |
-
-Settings lets you record a different shortcut for each of these.
+The welcome window on first launch and Settings > Shortcuts show the keys. Backspace deletes the selected annotation, and Cmd+W (Ctrl+W) closes the editor like Esc.
 
 ## What else it does
 
-- The tray menu lists your last five captures. Click one to reopen it with its annotations, still editable.
+- The tray menu lists your recent captures, and More… shows older ones. Click one to reopen it with its annotations, still editable.
+- Clicking away from the editor closes it and saves it to history.
 - Settings changes the colours, font, text size and line width, with a live preview. Each capture keeps the style it was taken with.
 - Save and close writes a PNG to your Downloads folder, or whichever folder you pick.
 - Copied images carry their DPI, so a retina capture pastes at its on-screen size.

@@ -21,6 +21,7 @@ public class U {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern void keybd_event(byte k, byte s, uint f, UIntPtr e);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, UIntPtr e);
@@ -115,11 +116,13 @@ function save-shot($name, $rect) {
     say "shot $path"
 }
 
-function hotkey {
+# The user's combo for a global shortcut: capture, capture_screen or reopen. The app writes
+# every key, defaults included, to its settings when it starts.
+function hotkey($name = "capture") {
     $settings = Join-Path $env:APPDATA "Annotate\settings.json"
-    # Settings that never changed the shortcut don't list it.
-    $keys = if (Test-Path $settings) { (Get-Content $settings -Raw | ConvertFrom-Json).keys.capture }
-    if ($keys) { $keys } else { "ctrl+shift+4" }
+    $keys = if (Test-Path $settings) { (Get-Content $settings -Raw | ConvertFrom-Json).keys.$name }
+    if (-not $keys) { throw "$settings has no $name key; is the installed app current?" }
+    $keys
 }
 
 $job = (Get-Content (Join-Path $root "job.txt") -Raw).Trim().Split(" ")
@@ -147,6 +150,40 @@ try {
             Start-Sleep -Milliseconds 500
             say "editor $($r.L) $($r.T) $($r.R) $($r.B)"
             say "foreground $((fg-proc).ProcessName)"
+        }
+        # screen: the whole-screen hotkey. last: the hotkey that reopens the last capture.
+        # Both wait for the editor.
+        { $_ -in "screen", "last" } {
+            press (hotkey $(if ($action -eq "screen") { "capture_screen" } else { "reopen" }))
+            $r = wait-editor 10
+            if (-not $r) { throw "no editor window within 10s" }
+            Start-Sleep -Milliseconds 500
+            say "editor $($r.L) $($r.T) $($r.R) $($r.B)"
+            say "foreground $((fg-proc).ProcessName)"
+        }
+        # Puts another window in front, as clicking another app would, then closes it.
+        "away" {
+            $form = New-Object System.Windows.Forms.Form
+            $form.Text = "annotate-verify away"; $form.TopMost = $true; $form.ShowInTaskbar = $true
+            $form.Show(); [System.Windows.Forms.Application]::DoEvents()
+            # Windows lets a background process take the foreground right after a key press.
+            press "alt"; [U]::SetForegroundWindow($form.Handle) | Out-Null; $form.Activate()
+            for ($i = 0; $i -lt 8; $i++) { Start-Sleep -Milliseconds 250; [System.Windows.Forms.Application]::DoEvents() }
+            say "foreground $((fg-proc).ProcessName)"
+            $form.Close()
+            Start-Sleep -Milliseconds 500
+            if (-not (Get-Process annotate -ErrorAction SilentlyContinue)) { say "annotate not running" }
+            elseif ($r = editor-rect) { say "editor $($r.L) $($r.T) $($r.R) $($r.B)" }
+            else { say "editor none" }
+        }
+        "rclick" {
+            require-annotate-front
+            $c = center (editor-rect)
+            [U]::SetCursorPos($c[0] + [int]$a[0], $c[1] + [int]$a[1]) | Out-Null; Start-Sleep -Milliseconds 200
+            [U]::mouse_event(8, 0, 0, 0, [UIntPtr]::Zero); [U]::mouse_event(16, 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 500
+            $r = editor-rect
+            say "editor $($r.L) $($r.T) $($r.R) $($r.B)"
         }
         "key" { require-annotate-front; press $a[0]; Start-Sleep -Milliseconds 500; say "foreground $((fg-proc).ProcessName)" }
         "type" {

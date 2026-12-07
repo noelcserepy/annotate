@@ -108,6 +108,8 @@ pub enum Side {
 pub enum Target {
     Point(P),
     Rect(R),
+    /// A text box on its own, without a connector.
+    Free,
 }
 
 /// A connector from `anchor` (on the text box edge) to `target`. The box grows away
@@ -224,21 +226,42 @@ impl Callout {
     /// text line up with the anchor and grow downward.
     pub fn box_rect(&self, text: (f32, f32), d: &Dims) -> R {
         let (w, h) = (text.0 + 2. * d.pad_x, text.1 + 2. * d.pad_y);
-        let a = self.anchor;
-        let first_line = d.pad_y + d.line / 2.;
-        match self.side {
-            Side::Right => R::new(a.x, a.y - first_line, w, h),
-            Side::Left => R::new(a.x - w, a.y - first_line, w, h),
-            Side::Top => R::new(a.x - w / 2., a.y - h, w, h),
-            Side::Bottom => R::new(a.x - w / 2., a.y, w, h),
-        }
+        let at = self.anchor - anchor_in(self.side, w, h, d);
+        R::new(at.x, at.y, w, h)
     }
 
-    /// Where the connector ends: the point itself, or the rect edge facing the box.
+    pub fn has_connector(&self) -> bool {
+        self.target != Target::Free
+    }
+
+    /// The side of its target a box at `b` sits on, and the anchor that puts the box at `b`.
+    /// The box takes the side it is furthest clear of the target on. The current side holds
+    /// until another is clearer by `d.spacing`, so a box dragged along a diagonal doesn't flicker.
+    pub fn facing(&self, b: R, d: &Dims) -> (Side, P) {
+        let t = match self.target {
+            Target::Point(p) => R::new(p.x, p.y, 0., 0.),
+            Target::Rect(r) => r,
+            Target::Free => return (self.side, anchor_for(self.side, b, d)),
+        };
+        let clear = [
+            (Side::Right, b.x - t.right()),
+            (Side::Left, t.x - b.right()),
+            (Side::Bottom, b.y - t.bottom()),
+            (Side::Top, t.y - b.bottom()),
+        ];
+        let (best, most) = clear.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        let current = clear.into_iter().find(|(s, _)| *s == self.side).unwrap().1;
+        let side = if current + d.spacing >= most { self.side } else { best };
+        (side, anchor_for(side, b, d))
+    }
+
+    /// Where the connector ends: the point itself, or the rect edge facing the box. A free box's
+    /// own anchor.
     pub fn tip(&self) -> P {
         let a = self.anchor;
         match self.target {
             Target::Point(p) => p,
+            Target::Free => a,
             Target::Rect(r) => match self.side {
                 Side::Right => P::new(r.right(), a.y.clamp(r.y, r.bottom())),
                 Side::Left => P::new(r.x, a.y.clamp(r.y, r.bottom())),
@@ -269,6 +292,23 @@ impl Callout {
     }
 }
 
+/// The anchor that puts a box on `side` at `b`: the inverse of `Callout::box_rect`.
+fn anchor_for(side: Side, b: R, d: &Dims) -> P {
+    P::new(b.x, b.y) + anchor_in(side, b.w, b.h, d)
+}
+
+/// Where a `w` by `h` box on `side` has its anchor, from its top-left. Left and right boxes
+/// line their first text line up with the anchor.
+fn anchor_in(side: Side, w: f32, h: f32, d: &Dims) -> P {
+    let first_line = d.pad_y + d.line / 2.;
+    match side {
+        Side::Right => P::new(0., first_line),
+        Side::Left => P::new(w, first_line),
+        Side::Top => P::new(w / 2., h),
+        Side::Bottom => P::new(w / 2., 0.),
+    }
+}
+
 /// Pick the image edge nearest the target and an anchor just beyond it, level with the
 /// target. `separate` moves it off any neighbour.
 pub fn place(target: &Target, image: (f32, f32), d: &Dims) -> (Side, P) {
@@ -276,6 +316,7 @@ pub fn place(target: &Target, image: (f32, f32), d: &Dims) -> (Side, P) {
     let region = match *target {
         Target::Point(p) => R::new(p.x, p.y, 0., 0.),
         Target::Rect(r) => r,
+        Target::Free => R::new(w / 2., h / 2., 0., 0.),
     };
     let c = region.center();
     let side = [(Side::Right, w - region.right()), (Side::Left, region.x), (Side::Bottom, h - region.bottom()), (Side::Top, region.y)]
@@ -299,12 +340,14 @@ pub fn place(target: &Target, image: (f32, f32), d: &Dims) -> (Side, P) {
 /// Boxes line up in `foot` order. A box clears the one before it, and the tip of any earlier
 /// connector that reaches its tip from before it with a 45° cone edge ahead of this one's.
 /// Pushing a box later along the side satisfies both, and only later boxes move.
+///
+/// Free boxes stay where the user put them, and the others clear them too.
 pub fn separate(callouts: &[Callout], boxes: &mut [R], d: &Dims) -> Vec<P> {
     let mut anchors: Vec<P> = callouts.iter().map(|c| c.anchor).collect();
-    let mut placed: Vec<usize> = Vec::new();
+    let mut placed: Vec<usize> = (0..callouts.len()).filter(|&i| !callouts[i].has_connector()).collect();
     for side in [Side::Left, Side::Right, Side::Top, Side::Bottom] {
         let along_x = matches!(side, Side::Top | Side::Bottom);
-        let mut order: Vec<usize> = (0..callouts.len()).filter(|&i| callouts[i].side == side).collect();
+        let mut order: Vec<usize> = (0..callouts.len()).filter(|&i| callouts[i].side == side && callouts[i].has_connector()).collect();
         order.sort_by(|&a, &b| callouts[a].foot().total_cmp(&callouts[b].foot()));
         let along = |p: P| if along_x { p.x } else { p.y };
         let behind = |b: &R, p: &R| if along_x { b.x < p.right() + d.spacing } else { b.y < p.bottom() + d.spacing };
@@ -333,4 +376,236 @@ pub fn separate(callouts: &[Callout], boxes: &mut [R], d: &Dims) -> Vec<P> {
         }
     }
     anchors
+}
+
+/// A connector to route: from its box's anchor on `side` to `tip`.
+pub struct Connector {
+    pub from: P,
+    pub to: P,
+    pub side: Side,
+    /// Its own box, which it may touch.
+    pub own: usize,
+}
+
+/// Each connector's path, from its anchor to its tip. A connector runs straight unless that
+/// meets another line or crosses a box, and then takes one 45° bend if a bent path meets and
+/// crosses fewer in all. `arrows` are fixed lines the connectors steer around.
+pub fn route(connectors: &[Connector], arrows: &[(P, P)], boxes: &[R]) -> Vec<Vec<P>> {
+    let mut paths: Vec<Vec<P>> = connectors.iter().map(|c| vec![c.from, c.to]).collect();
+    let arrows: Vec<Vec<P>> = arrows.iter().map(|&(a, b)| vec![a, b]).collect();
+    // Each pass steers around the paths the last one chose; two settle every case seen so far.
+    for _ in 0..2 {
+        for (i, c) in connectors.iter().enumerate() {
+            let others: Vec<&[P]> = paths
+                .iter()
+                .enumerate()
+                .filter(|&(j, _)| j != i)
+                .map(|(_, path)| path.as_slice())
+                .chain(arrows.iter().map(Vec::as_slice))
+                .collect();
+            let cost = |path: &[P]| {
+                let lines = others.iter().filter(|other| meets(path, other)).count();
+                let over = |r: &R| path.windows(2).any(|s| hits_rect(s[0], s[1], &r.inflate(-1.)));
+                let covered = boxes.iter().enumerate().filter(|&(j, r)| j != c.own && over(r)).count();
+                lines + covered
+            };
+            let candidates = std::iter::once(vec![c.from, c.to]).chain(bends(c));
+            // Ties go to the earlier candidate, so a path only bends when that helps.
+            paths[i] = candidates.min_by_key(|path| cost(path)).unwrap();
+        }
+    }
+    paths
+}
+
+/// The two paths from `c.from` to `c.to` with one 45° bend: straight along an axis then
+/// diagonal, and diagonal then along the axis. None leaves its box along the box's edge.
+fn bends(c: &Connector) -> Vec<Vec<P>> {
+    let d = c.to - c.from;
+    let m = d.x.abs().min(d.y.abs());
+    // An axis-aligned or diagonal connector is already as straight as a bend would make it.
+    if m < 1. || (d.x.abs() - d.y.abs()).abs() < 1. {
+        return Vec::new();
+    }
+    let diagonal = P::new(m * d.x.signum(), m * d.y.signum());
+    let along_edge = match c.side {
+        Side::Left | Side::Right => d.y.abs() > d.x.abs(),
+        Side::Top | Side::Bottom => d.x.abs() > d.y.abs(),
+    };
+    let axis_first = vec![c.from, c.to - diagonal, c.to];
+    let diagonal_first = vec![c.from, c.from + diagonal, c.to];
+    if along_edge { vec![diagonal_first] } else { vec![axis_first, diagonal_first] }
+}
+
+/// Whether two polylines cross, touch or run along each other anywhere. Sharing an end of
+/// both doesn't count, so connectors to the same tip don't meet.
+fn meets(a: &[P], b: &[P]) -> bool {
+    let ends = |path: &[P], p: P| [path[0], path[path.len() - 1]].iter().any(|&e| near(e, p));
+    let segments = |path: &[P]| path.windows(2).map(|s| (s[0], s[1])).collect::<Vec<_>>();
+    let (sa, sb) = (segments(a), segments(b));
+    sa.iter().any(|&(p, q)| {
+        sb.iter().any(|&(r, s)| match contact(p, q, r, s) {
+            Contact::None => false,
+            Contact::Along => true,
+            Contact::At(x) => !(ends(a, x) && ends(b, x)),
+        })
+    })
+}
+
+enum Contact {
+    None,
+    /// The segments run along each other for some length.
+    Along,
+    /// They meet at one point.
+    At(P),
+}
+
+/// Within half a pixel, so a tip computed twice still counts as the same point.
+fn near(a: P, b: P) -> bool {
+    let d = a - b;
+    d.x * d.x + d.y * d.y < 0.25
+}
+
+/// Where segments `ab` and `cd` meet.
+fn contact(a: P, b: P, c: P, d: P) -> Contact {
+    let cross = |u: P, v: P| u.x * v.y - u.y * v.x;
+    let (r, s) = (b - a, d - c);
+    let denom = cross(r, s);
+    let len = |v: P| (v.x * v.x + v.y * v.y).sqrt();
+    // How far `p` lies off the line through `o` along `v`, in pixels.
+    let off = |o: P, v: P, p: P| cross(v, p - o).abs() / len(v).max(f32::EPSILON);
+    if denom.abs() <= f32::EPSILON * len(r) * len(s) * 16. {
+        if off(a, r, c) > 0.5 {
+            return Contact::None;
+        }
+        // Parallel on one line: project `cd` onto `ab` and see how much they share.
+        let along = |p: P| ((p - a).x * r.x + (p - a).y * r.y) / len(r).max(f32::EPSILON);
+        let (t0, t1) = (along(c).min(along(d)), along(c).max(along(d)));
+        let (lo, hi) = (t0.max(0.), t1.min(len(r)));
+        return if hi - lo > 0.5 {
+            Contact::Along
+        } else if hi - lo >= -0.5 {
+            let t = (lo + hi) / 2. / len(r).max(f32::EPSILON);
+            Contact::At(P::new(a.x + r.x * t, a.y + r.y * t))
+        } else {
+            Contact::None
+        };
+    }
+    let t = cross(c - a, s) / denom;
+    let u = cross(c - a, r) / denom;
+    // Half a pixel of slack at each end, so a line ending on another counts as meeting it.
+    let (st, su) = (0.5 / len(r).max(f32::EPSILON), 0.5 / len(s).max(f32::EPSILON));
+    if t < -st || t > 1. + st || u < -su || u > 1. + su {
+        return Contact::None;
+    }
+    Contact::At(P::new(a.x + r.x * t, a.y + r.y * t))
+}
+
+/// Whether segment `ab` passes through `r`.
+fn hits_rect(a: P, b: P, r: &R) -> bool {
+    let d = b - a;
+    let (mut t0, mut t1) = (0f32, 1f32);
+    for (p, q) in [(-d.x, a.x - r.x), (d.x, r.right() - a.x), (-d.y, a.y - r.y), (d.y, r.bottom() - a.y)] {
+        if p == 0. {
+            if q < 0. {
+                return false;
+            }
+            continue;
+        }
+        let t = q / p;
+        if p < 0. {
+            t0 = t0.max(t);
+        } else {
+            t1 = t1.min(t);
+        }
+        if t0 > t1 {
+            return false;
+        }
+    }
+    r.w > 0. && r.h > 0.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn connector(from: (f32, f32), to: (f32, f32)) -> Connector {
+        Connector { from: P::new(from.0, from.1), to: P::new(to.0, to.1), side: Side::Right, own: 0 }
+    }
+
+    fn points(path: &[P]) -> Vec<(f32, f32)> {
+        path.iter().map(|p| (p.x, p.y)).collect()
+    }
+
+    /// The connector's own box, and a box its straight path runs through.
+    const BOXES: [R; 2] = [R { x: 200., y: 80., w: 80., h: 40. }, R { x: 90., y: 140., w: 20., h: 20. }];
+
+    #[test]
+    fn runs_straight_with_nothing_in_the_way() {
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[], &BOXES[..1]);
+        assert_eq!(points(&paths[0]), [(200., 100.), (0., 200.)]);
+    }
+
+    #[test]
+    fn bends_around_a_box() {
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[], &BOXES);
+        assert_eq!(paths[0].len(), 3);
+    }
+
+    #[test]
+    fn never_bends_onto_an_arrow_shaft() {
+        let arrow = (P::new(120., 100.), P::new(180., 100.));
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[arrow], &BOXES);
+        assert_eq!(points(&paths[0]), [(200., 100.), (100., 200.), (0., 200.)]);
+    }
+
+    #[test]
+    fn never_bends_where_a_line_passes_through_the_bend() {
+        let arrow = (P::new(100., 50.), P::new(100., 150.));
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[arrow], &BOXES);
+        assert_eq!(points(&paths[0]), [(200., 100.), (100., 200.), (0., 200.)]);
+    }
+
+    #[test]
+    fn a_dragged_box_lands_where_it_was_dropped_on_every_side() {
+        let d = Dims::new(1., &Style::default());
+        let b = R::new(300., 40., 120., 50.);
+        let text = (b.w - 2. * d.pad_x, b.h - 2. * d.pad_y);
+        for (target, side) in [
+            (P::new(0., 60.), Side::Right),
+            (P::new(600., 60.), Side::Left),
+            (P::new(360., 0.), Side::Bottom),
+            (P::new(360., 300.), Side::Top),
+        ] {
+            let c = Callout { target: Target::Point(target), side: Side::Right, anchor: P::new(0., 0.), text: String::new() };
+            let (picked, anchor) = c.facing(b, &d);
+            assert!(picked == side);
+            assert_eq!(Callout { side: picked, anchor, ..c }.box_rect(text, &d), b);
+        }
+    }
+
+    #[test]
+    fn lines_meet_unless_they_only_share_an_end() {
+        let p = |x, y| P::new(x, y);
+        // Two connectors to the same tip.
+        assert!(!meets(&[p(200., 100.), p(0., 200.)], &[p(200., 300.), p(0., 200.)]));
+        // One ending on the other's shaft.
+        assert!(meets(&[p(200., 100.), p(0., 200.)], &[p(100., 300.), p(100., 150.)]));
+        // A line through a bend.
+        assert!(meets(&[p(200., 100.), p(100., 100.), p(0., 200.)], &[p(100., 50.), p(100., 150.)]));
+        // A shared end that is a bend, not the end, of one of them.
+        assert!(meets(&[p(200., 100.), p(100., 100.), p(0., 200.)], &[p(100., 0.), p(100., 100.)]));
+        // Running along each other.
+        assert!(meets(&[p(200., 100.), p(0., 100.)], &[p(120., 100.), p(180., 100.)]));
+        // Clear of each other.
+        assert!(!meets(&[p(0., 0.), p(100., 0.)], &[p(0., 10.), p(100., 10.)]));
+    }
+
+    #[test]
+    fn a_bend_must_cross_fewer_in_all() {
+        // Straight crosses one line; each bend crosses one box instead.
+        let arrow = (P::new(90., 130.), P::new(110., 170.));
+        let boxes = [BOXES[0], R::new(140., 95., 20., 10.), R::new(40., 195., 20., 10.)];
+        let paths = route(&[connector((200., 100.), (0., 200.))], &[arrow], &boxes);
+        assert_eq!(paths[0].len(), 2);
+    }
 }

@@ -19,7 +19,7 @@ Read `features/README.md` for the map, then the feature file for the recipe.
 
 ## Launch
 
-macOS. A private instance from this checkout, with its own `HOME` and the hotkey `ctrl+alt+shift+9`, so it runs next to the user's installed Annotate.app without sharing settings, history or shortcut:
+macOS. A private instance from this checkout, with its own `HOME` and the hotkeys `ctrl+alt+shift+9` (capture), `ctrl+alt+shift+8` (whole screen) and `ctrl+alt+shift+7` (reopen last), so it runs next to the user's installed Annotate.app without sharing settings, history or shortcut:
 
 ```sh
 .agents/skills/verify-annotate/scripts/mac.sh launch
@@ -62,8 +62,11 @@ The verbs are the same on both OSes. On the Mac, call `mac.sh <verb>`. On Window
 
 - `reopen` (Mac only) opens the running app again, which opens Settings when no window is up, and prints a `window X Y W H` line for each of the instance's windows.
 - `capture X1 Y1 X2 Y2` presses the hotkey, waits for the capture overlay and drags a marquee in screen coordinates. Units are points on the Mac and pixels on Windows. It prints the editor rect and the front app.
+- `screen` presses the whole-screen hotkey and `last` the hotkey that reopens the last capture. Both wait for the editor and print its rect.
+- `away` puts another app in front (Finder on the Mac, a throwaway window on Windows) and prints the editor rect, `none` once the editor closed.
 - `key COMBO` presses keys like `escape`, `ctrl+c`, `cmd+z` or `backspace`. Use `ctrl+` on Windows and `cmd+` on the Mac.
 - `type WORDS...` types plain text into the active callout. Avoid shell or PowerShell metacharacters.
+- `rclick DX DY` right-clicks at an offset from the editor window's center.
 - `click DX DY` and `drag DX1 DY1 DX2 DY2 [HOLD]` take offsets from the editor window's center. HOLD is a key held for the whole drag: `a` for arrows, `r` for rects.
 - `shot NAME [editor]` saves a screenshot of the whole screen or only the editor.
 - `clipboard` lists the clipboard formats and saves the image payloads, which is what a paste would get.

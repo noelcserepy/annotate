@@ -29,7 +29,10 @@ function launch {
 function desktop([string]$job) {
     Remove-Item (Join-Path $root "done.txt"), (Join-Path $root "out.txt") -ErrorAction SilentlyContinue
     Set-Content (Join-Path $root "job.txt") $job
-    in-desktop "powershell -NoProfile -STA -WindowStyle Hidden -ExecutionPolicy Bypass -File $root\drive.ps1"
+    # A headless conhost, so no console window opens. Where Windows Terminal is the default
+    # terminal, a console takes the foreground even with -WindowStyle Hidden, and the editor
+    # closes when it loses focus.
+    in-desktop "conhost.exe --headless powershell -NoProfile -STA -ExecutionPolicy Bypass -File $root\drive.ps1"
     for ($i = 0; $i -lt 240 -and -not (Test-Path (Join-Path $root "done.txt")); $i++) { Start-Sleep -Milliseconds 250 }
     end-desktop
     if (-not (Test-Path (Join-Path $root "done.txt"))) { return "error drive.ps1 did not finish within 60s" }
@@ -88,7 +91,7 @@ switch ($Action) {
         else { "ok annotate pid $($p.Id) on the desktop" }
         $settings = "$env:APPDATA\Annotate\settings.json"
         $keys = if (Test-Path $settings) { (Get-Content $settings -Raw | ConvertFrom-Json).keys.capture }
-        "hotkey $(if ($keys) { $keys } else { 'ctrl+shift+4 (default)' })"
+        if ($keys) { "hotkey $keys" } else { "FAIL settings.json lists no capture key; run win.sh deploy" }
         if (Test-Path $started) { "run in progress since $(Get-Content $started)" }
         desktop "state"
     }

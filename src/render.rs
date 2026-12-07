@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use cosmic_text::{Attrs, Buffer, Edit, Editor, Family, FontSystem, Metrics, Shaping, SwashCache, Weight, Wrap, fontdb};
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, PixmapPaint, PremultipliedColorU8, Stroke, Transform};
 
-use crate::doc::{Dims, Doc, End, P, R, Target, separate};
+use crate::doc::{Connector, Dims, Doc, End, P, R, Target, route, separate};
 
 const INTER: &[u8] = include_bytes!("../assets/Inter-SemiBold.ttf");
 
@@ -84,8 +84,6 @@ pub struct Frame {
     /// Canvas extent in document coordinates.
     pub bounds: R,
     pub boxes: Vec<R>,
-    /// Where each connector starts, after `separate` pushed boxes apart.
-    pub anchors: Vec<P>,
 }
 
 pub fn compose(scene: Scene) -> Frame {
@@ -114,12 +112,20 @@ pub fn compose(scene: Scene) -> Frame {
     let anchors = separate(&doc.callouts, &mut boxes, d);
     // A rect tip follows the anchor. Take it from the callout's own anchor, the tip `separate`
     // ordered by, so a push doesn't move it.
-    // A connector to a rect has no head; the rect is the target.
-    let callout_lines = doc.callouts.iter().zip(&anchors).map(|(c, &a)| (a, c.tip(), matches!(c.target, Target::Point(_))));
-    let lines: Vec<(P, P, bool)> = callout_lines.chain(doc.arrows.iter().map(|a| (a.from, a.to, true))).collect();
+    let connected: Vec<usize> = (0..doc.callouts.len()).filter(|&i| doc.callouts[i].has_connector()).collect();
+    let connectors: Vec<Connector> =
+        connected.iter().map(|&i| Connector { from: anchors[i], to: doc.callouts[i].tip(), side: doc.callouts[i].side, own: i }).collect();
+    let arrows: Vec<(P, P)> = doc.arrows.iter().map(|a| (a.from, a.to)).collect();
+    let paths = route(&connectors, &arrows, &boxes);
+    // Each line with whether it has a head, and the arrow end that makes it hot. A connector
+    // to a rect has no head; the rect is the target.
+    let callout_lines =
+        connected.iter().zip(paths).map(|(&i, path)| (path, matches!(doc.callouts[i].target, Target::Point(_)), End::Callout(i)));
+    let arrow_lines = doc.arrows.iter().enumerate().map(|(i, a)| (vec![a.from, a.to], true, End::Head(i)));
+    let lines: Vec<(Vec<P>, bool, End)> = callout_lines.chain(arrow_lines).collect();
     let targets = doc.callouts.iter().filter_map(|c| match c.target {
         Target::Rect(r) => Some(r),
-        Target::Point(_) => None,
+        Target::Point(_) | Target::Free => None,
     });
     let rects: Vec<R> = targets.chain(doc.rects.iter().copied()).collect();
 
@@ -127,8 +133,8 @@ pub fn compose(scene: Scene) -> Frame {
     for b in &boxes {
         bounds = bounds.union(&b.inflate(d.margin));
     }
-    for &(a, b, _) in &lines {
-        for p in [a, b] {
+    for (path, _, _) in &lines {
+        for &p in path {
             bounds = bounds.union(&R::new(p.x, p.y, 0., 0.).inflate(d.margin));
         }
     }
@@ -150,13 +156,13 @@ pub fn compose(scene: Scene) -> Frame {
     for &r in &rects {
         draw_rect(&mut pixmap, t, r, d);
     }
-    let hot_line = match hot {
-        Some(End::Callout(i)) => Some(i),
-        Some(End::Head(i) | End::Tail(i)) => Some(doc.callouts.len() + i),
-        None => None,
-    };
-    for (i, &(from, to, head)) in lines.iter().enumerate() {
-        draw_line(&mut pixmap, t, from, to, head, d, hot_line == Some(i));
+    // Either end of an arrow makes the whole arrow hot.
+    let hot = hot.map(|end| match end {
+        End::Tail(i) => End::Head(i),
+        end => end,
+    });
+    for (path, head, end) in &lines {
+        draw_line(&mut pixmap, t, path, *head, d, hot == Some(*end));
     }
     if let Some(r) = marquee {
         draw_rect(&mut pixmap, t, r, d);
@@ -189,7 +195,7 @@ pub fn compose(scene: Scene) -> Frame {
         }
     }
 
-    Frame { pixmap, bounds, boxes, anchors }
+    Frame { pixmap, bounds, boxes }
 }
 
 fn paint(rgb: [u8; 3], a: u8) -> Paint<'static> {
@@ -208,31 +214,31 @@ fn draw_rect(pixmap: &mut Pixmap, t: Transform, r: R, d: &Dims) {
     accent_stroke(pixmap, t, &rounded_rect(r, d.radius * 0.66), d.stroke, d);
 }
 
-/// A straight line, with an arrowhead at `tip` if `head`. `hot` draws it a little larger, to
-/// show it can be grabbed.
-fn draw_line(pixmap: &mut Pixmap, t: Transform, from: P, tip: P, head: bool, d: &Dims, hot: bool) {
+/// A line through `path`, with an arrowhead at its last point if `head`. `hot` draws it a
+/// little larger, to show it can be grabbed.
+fn draw_line(pixmap: &mut Pixmap, t: Transform, path: &[P], head: bool, d: &Dims, hot: bool) {
     let k = if hot { 1.3 } else { 1. };
-    if !head {
+    let (Some(&tip), Some(&from)) = (path.last(), path.iter().rev().nth(1)) else { return };
+    let shaft = |pixmap: &mut Pixmap, end: P| {
         let mut pb = PathBuilder::new();
-        pb.move_to(from.x, from.y);
-        pb.line_to(tip.x, tip.y);
+        pb.move_to(path[0].x, path[0].y);
+        for p in &path[1..path.len() - 1] {
+            pb.line_to(p.x, p.y);
+        }
+        pb.line_to(end.x, end.y);
         if let Some(line) = pb.finish() {
             accent_stroke(pixmap, t, &line, d.stroke * k, d);
         }
-        return;
+    };
+    if !head {
+        return shaft(pixmap, tip);
     }
     let len = tip.dist(from).max(0.001);
     let dir = P::new((tip.x - from.x) / len, (tip.y - from.y) / len);
     let head = (d.head * k).min(len);
     let base = P::new(tip.x - dir.x * head, tip.y - dir.y * head);
     let side = P::new(-dir.y * head * 0.45, dir.x * head * 0.45);
-    let shaft_end = P::new(tip.x - dir.x * head * 0.5, tip.y - dir.y * head * 0.5);
-    let mut pb = PathBuilder::new();
-    pb.move_to(from.x, from.y);
-    pb.line_to(shaft_end.x, shaft_end.y);
-    if let Some(shaft) = pb.finish() {
-        accent_stroke(pixmap, t, &shaft, d.stroke * k, d);
-    }
+    shaft(pixmap, P::new(tip.x - dir.x * head * 0.5, tip.y - dir.y * head * 0.5));
     let mut pb = PathBuilder::new();
     pb.move_to(tip.x, tip.y);
     pb.line_to(base.x + side.x, base.y + side.y);

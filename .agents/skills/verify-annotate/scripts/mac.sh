@@ -15,6 +15,9 @@ support="$scratch/home/Library/Application Support/Annotate"
 drive="$scratch/macdrive"
 # Must not clash with the installed app's shortcut.
 hotkey="ctrl+alt+shift+9"
+# The other global shortcuts, kept off the user's own and the system's screenshot keys.
+screen_hotkey="ctrl+alt+shift+8"
+reopen_hotkey="ctrl+alt+shift+7"
 
 run_dir() {
     [[ -f "$verify/current-mac" ]] || { echo "error no run in progress; start one with mac.sh launch" >&2; exit 1; }
@@ -78,7 +81,8 @@ case "$cmd" in
         # `launch welcome` opens the welcome window.
         welcomed=true
         [[ "${1:-}" == welcome ]] && welcomed=false
-        printf '{"keys": {"capture": "%s"}, "launch_at_login": false, "welcomed": %s}\n' "$hotkey" "$welcomed" > "$support/settings.json"
+        printf '{"keys": {"capture": "%s", "capture_screen": "%s", "reopen": "%s"}, "launch_at_login": false, "welcomed": %s}\n' \
+            "$hotkey" "$screen_hotkey" "$reopen_hotkey" "$welcomed" > "$support/settings.json"
         swiftc -O "$here/macdrive.swift" -o "$drive"
         dir="$verify/$(date +%Y%m%d-%H%M%S)-mac"
         mkdir -p "$dir/shots"
@@ -118,6 +122,23 @@ case "$cmd" in
         echo "editor $(editor)"
         echo "front $(front)"
         ;;
+    # screen: the whole-screen hotkey. last: the hotkey that reopens the last capture. Both
+    # wait for the editor.
+    screen|last)
+        [[ "$cmd" == screen ]] && "$drive" key "$screen_hotkey" || "$drive" key "$reopen_hotkey"
+        for _ in $(seq 40); do [[ -n "$(editor)" ]] && break; sleep 0.25; done
+        [[ -n "$(editor)" ]] || { echo "error no editor window within 10s"; exit 1; }
+        sleep 0.5
+        echo "editor $(editor)"
+        echo "front $(front)"
+        ;;
+    # Focuses Finder, as clicking another app would, without a click that could land anywhere.
+    away)
+        osascript -e 'tell application "Finder" to activate'
+        sleep 1
+        echo "editor $(editor)"
+        echo "front $(front)"
+        ;;
     # Opens the app again, as double-clicking it would. With no window up, that opens Settings.
     # Opens the running instance's own bundle; any other path could start a second one with the user's real HOME.
     reopen)
@@ -142,6 +163,11 @@ case "$cmd" in
         require_front
         center
         "$drive" click $((cx + $1)) $((cy + $2))
+        ;;
+    rclick)
+        require_front
+        center
+        "$drive" rclick $((cx + $1)) $((cy + $2))
         ;;
     drag)
         require_front
@@ -186,7 +212,7 @@ case "$cmd" in
         fi
         ;;
     *)
-        echo "usage: mac.sh launch [welcome]|doctor|state|capture X1 Y1 X2 Y2|reopen|key COMBO|type TEXT|click DX DY|drag DX1 DY1 DX2 DY2 [HOLD]|shot NAME [editor]|clipboard|fetch|cleanup" >&2
+        echo "usage: mac.sh launch [welcome]|doctor|state|capture X1 Y1 X2 Y2|screen|last|away|reopen|key COMBO|rclick DX DY|type TEXT|click DX DY|drag DX1 DY1 DX2 DY2 [HOLD]|shot NAME [editor]|clipboard|fetch|cleanup" >&2
         exit 2
         ;;
 esac
