@@ -48,7 +48,7 @@ Free and offline. No account, nothing uploaded.
 | Save and close | Cmd+S | Ctrl+S |
 | Close | Esc | Esc |
 
-Settings lets you record a different shortcut for each of these.
+Settings lets you record a different key for each of these that has one. Clicks and right-click stay as they are.
 
 ## What else it does
 

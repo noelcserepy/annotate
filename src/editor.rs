@@ -505,17 +505,20 @@ impl Editor {
     }
 
     fn create(&mut self, target: Target) {
-        self.checkpoint();
         let size = (self.image.width() as f32, self.image.height() as f32);
         let (side, anchor) = place(&target, size, &self.dims);
-        self.doc.callouts.push(Callout { target, side, anchor, text: String::new() });
-        self.start_editing(self.doc.callouts.len() - 1, None);
+        self.insert(Callout { target, side, anchor, text: String::new() });
     }
 
     /// A text box without a connector, with its first line starting at `at`.
     fn create_free(&mut self, at: P) {
+        self.insert(Callout { target: Target::Free, side: Side::Right, anchor: at, text: String::new() });
+    }
+
+    /// Add an empty box and start typing in it.
+    fn insert(&mut self, callout: Callout) {
         self.checkpoint();
-        self.doc.callouts.push(Callout { target: Target::Free, side: Side::Right, anchor: at, text: String::new() });
+        self.doc.callouts.push(callout);
         self.start_editing(self.doc.callouts.len() - 1, None);
     }
 

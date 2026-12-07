@@ -226,14 +226,8 @@ impl Callout {
     /// text line up with the anchor and grow downward.
     pub fn box_rect(&self, text: (f32, f32), d: &Dims) -> R {
         let (w, h) = (text.0 + 2. * d.pad_x, text.1 + 2. * d.pad_y);
-        let a = self.anchor;
-        let first_line = d.pad_y + d.line / 2.;
-        match self.side {
-            Side::Right => R::new(a.x, a.y - first_line, w, h),
-            Side::Left => R::new(a.x - w, a.y - first_line, w, h),
-            Side::Top => R::new(a.x - w / 2., a.y - h, w, h),
-            Side::Bottom => R::new(a.x - w / 2., a.y, w, h),
-        }
+        let at = self.anchor - anchor_in(self.side, w, h, d);
+        R::new(at.x, at.y, w, h)
     }
 
     pub fn has_connector(&self) -> bool {
@@ -300,12 +294,18 @@ impl Callout {
 
 /// The anchor that puts a box on `side` at `b`: the inverse of `Callout::box_rect`.
 fn anchor_for(side: Side, b: R, d: &Dims) -> P {
-    let first_line = b.y + d.pad_y + d.line / 2.;
+    P::new(b.x, b.y) + anchor_in(side, b.w, b.h, d)
+}
+
+/// Where a `w` by `h` box on `side` has its anchor, from its top-left. Left and right boxes
+/// line their first text line up with the anchor.
+fn anchor_in(side: Side, w: f32, h: f32, d: &Dims) -> P {
+    let first_line = d.pad_y + d.line / 2.;
     match side {
-        Side::Right => P::new(b.x, first_line),
-        Side::Left => P::new(b.right(), first_line),
-        Side::Top => P::new(b.center().x, b.bottom()),
-        Side::Bottom => P::new(b.center().x, b.y),
+        Side::Right => P::new(0., first_line),
+        Side::Left => P::new(w, first_line),
+        Side::Top => P::new(w / 2., h),
+        Side::Bottom => P::new(w / 2., 0.),
     }
 }
 
@@ -566,12 +566,38 @@ mod tests {
     }
 
     #[test]
-    fn connectors_sharing_a_tip_stay_straight() {
-        let mut lower = connector((200., 300.), (0., 200.));
-        lower.own = 1;
-        let boxes = [BOXES[0], R::new(200., 280., 80., 40.)];
-        let paths = route(&[connector((200., 100.), (0., 200.)), lower], &[], &boxes);
-        assert!(paths.iter().all(|p| p.len() == 2));
+    fn a_dragged_box_lands_where_it_was_dropped_on_every_side() {
+        let d = Dims::new(1., &Style::default());
+        let b = R::new(300., 40., 120., 50.);
+        let text = (b.w - 2. * d.pad_x, b.h - 2. * d.pad_y);
+        for (target, side) in [
+            (P::new(0., 60.), Side::Right),
+            (P::new(600., 60.), Side::Left),
+            (P::new(360., 0.), Side::Bottom),
+            (P::new(360., 300.), Side::Top),
+        ] {
+            let c = Callout { target: Target::Point(target), side: Side::Right, anchor: P::new(0., 0.), text: String::new() };
+            let (picked, anchor) = c.facing(b, &d);
+            assert!(picked == side);
+            assert_eq!(Callout { side: picked, anchor, ..c }.box_rect(text, &d), b);
+        }
+    }
+
+    #[test]
+    fn lines_meet_unless_they_only_share_an_end() {
+        let p = |x, y| P::new(x, y);
+        // Two connectors to the same tip.
+        assert!(!meets(&[p(200., 100.), p(0., 200.)], &[p(200., 300.), p(0., 200.)]));
+        // One ending on the other's shaft.
+        assert!(meets(&[p(200., 100.), p(0., 200.)], &[p(100., 300.), p(100., 150.)]));
+        // A line through a bend.
+        assert!(meets(&[p(200., 100.), p(100., 100.), p(0., 200.)], &[p(100., 50.), p(100., 150.)]));
+        // A shared end that is a bend, not the end, of one of them.
+        assert!(meets(&[p(200., 100.), p(100., 100.), p(0., 200.)], &[p(100., 0.), p(100., 100.)]));
+        // Running along each other.
+        assert!(meets(&[p(200., 100.), p(0., 100.)], &[p(120., 100.), p(180., 100.)]));
+        // Clear of each other.
+        assert!(!meets(&[p(0., 0.), p(100., 0.)], &[p(0., 10.), p(100., 10.)]));
     }
 
     #[test]
