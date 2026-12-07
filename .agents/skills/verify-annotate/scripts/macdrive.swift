@@ -112,6 +112,18 @@ case "type":
     }
 case "click":
     drag(num(1), num(2), num(1), num(2))
+case "rclick":
+    // A right click, as a two-finger click on a trackpad sends.
+    let (x, y) = (num(1), num(2))
+    mouse(.mouseMoved, x, y)
+    usleep(200_000)
+    for type in [CGEventType.rightMouseDown, .rightMouseUp] {
+        let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: CGPoint(x: x, y: y), mouseButton: .right)!
+        event.setIntegerValueField(.mouseEventClickState, value: 1)
+        event.flags = []
+        event.post(tap: .cghidEventTap)
+    }
+    usleep(300_000)
 case "drag":
     // An optional fifth argument is a key held for the whole drag, like the A or R tool.
     let hold = args.count > 5 ? code(args[5]) : nil
