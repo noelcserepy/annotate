@@ -32,7 +32,7 @@ Free and offline. No account, nothing uploaded.
 
 ## Keys
 
-The welcome window on first launch and Settings > Shortcuts list every key, and Settings lets you record a different one for each.
+The welcome window on first launch and Settings > Shortcuts show the keys. Backspace deletes the selected annotation, and Cmd+W (Ctrl+W) closes the editor like Esc.
 
 ## What else it does
 

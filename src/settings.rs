@@ -201,8 +201,18 @@ fn path() -> PathBuf {
 }
 
 impl Settings {
+    /// Writes back every effective setting, defaults included, so the file shows the keys in
+    /// use. A file that doesn't parse is left alone.
     pub fn load() -> Self {
-        fs::read(path()).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
+        let settings = match fs::read(path()) {
+            Ok(json) => match serde_json::from_slice::<Self>(&json) {
+                Ok(settings) => settings,
+                Err(_) => return Self::default(),
+            },
+            Err(_) => Self::default(),
+        };
+        settings.save();
+        settings
     }
 
     pub fn save(&self) {

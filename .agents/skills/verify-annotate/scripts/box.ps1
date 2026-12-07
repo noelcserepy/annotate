@@ -91,7 +91,7 @@ switch ($Action) {
         else { "ok annotate pid $($p.Id) on the desktop" }
         $settings = "$env:APPDATA\Annotate\settings.json"
         $keys = if (Test-Path $settings) { (Get-Content $settings -Raw | ConvertFrom-Json).keys.capture }
-        "hotkey $(if ($keys) { $keys } else { 'the default in settings.rs' })"
+        if ($keys) { "hotkey $keys" } else { "FAIL settings.json lists no capture key; run win.sh deploy" }
         if (Test-Path $started) { "run in progress since $(Get-Content $started)" }
         desktop "state"
     }
